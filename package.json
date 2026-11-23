@@ -1,0 +1,43 @@
+{
+  "name": "workstation-teacher",
+  "version": "2.1.0",
+  "description": "教师班主任工作台：班主任班的学生档案、考勤、全科成绩、班级课表与值日表，加上任教各班的课表、教学进度、作业和单科成绩分析。单文件，数据只存在本机。",
+  "main": "main.js",
+  "author": "赛博老爸",
+  "license": "SEE LICENSE IN LICENSE",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "cn.cyberdad.workstation-teacher",
+    "productName": "教师班主任工作台",
+    "files": [
+      "index.html",
+      "main.js",
+      "ai-proxy.js",
+      "screenshots/**/*",
+      "LICENSE"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "WorkstationTeacher-v${version}-portable.exe"
+    }
+  }
+}

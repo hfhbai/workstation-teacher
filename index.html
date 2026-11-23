@@ -1766,7 +1766,7 @@ var ART = (function () {
 /* =========================================================
    CORE · 工具函数、存储、数据模型（多班级）、示例数据、查询与统计
    ========================================================= */
-var VERSION = '2.0.0';
+var VERSION = '2.1.0';
 var STORE_KEY = 'bzr-workbench-v2';
 /* 旧版本的数据：v1.1 班主任工作台（单个班）、任课教师工作台。第一次打开 v2.0 时自动接过来，旧数据原样保留 */
 var LEGACY_KEYS = ['bzr-workbench-v1', 'rk-workbench-v1'];
@@ -1793,15 +1793,99 @@ function fmtNum(v, d) { if (v === null || v === undefined || isNaN(v)) return '�
 function pct(v) { if (v === null || v === undefined || isNaN(v)) return '—'; return Math.round(v * 1000) / 10 + '%'; }
 function deepClone(o) { return JSON.parse(JSON.stringify(o)); }
 
-/* ---------- 存储（禁用 localStorage 时自动降级为内存） ---------- */
+/* ---------- 存储：IndexedDB（大容量）优先，localStorage 兜底，都不可用降级为内存 ---------- */
 var Store = (function () {
-  var mem = {}, ok = true;
-  try { localStorage.setItem('__bzr_t', '1'); localStorage.removeItem('__bzr_t'); } catch (e) { ok = false; }
+  var mem = {}, lsOk = true;
+  try { localStorage.setItem('__bzr_t', '1'); localStorage.removeItem('__bzr_t'); } catch (e) { lsOk = false; }
+
+  /* IndexedDB 封装：容量远大于 localStorage 的 5MB，用于存完整的全量数据 */
+  var DB_NAME = 'bzr-workbench-db', DB_VER = 1, OBJ = 'kv';
+  var _db = null, _opening = null;
+  function openDB() {
+    if (_db) return Promise.resolve(_db);
+    if (_opening) return _opening;
+    _opening = new Promise(function (resolve, reject) {
+      if (!window.indexedDB) { reject(new Error('no-indexeddb')); return; }
+      var req;
+      try { req = indexedDB.open(DB_NAME, DB_VER); } catch (e) { reject(e); return; }
+      req.onupgradeneeded = function (e) { var db = e.target.result; if (!db.objectStoreNames.contains(OBJ)) db.createObjectStore(OBJ); };
+      req.onsuccess = function (e) { _db = e.target.result; resolve(_db); };
+      req.onerror = function (e) { _db = null; _opening = null; reject(e.target.error || new Error('idb-open-error')); };
+      req.onblocked = function () { _db = null; _opening = null; reject(new Error('idb-blocked')); };
+    });
+    return _opening;
+  }
+  function idbGet(k) {
+    return openDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        try {
+          var tx = db.transaction(OBJ, 'readonly');
+          var rq = tx.objectStore(OBJ).get(k);
+          rq.onsuccess = function () { resolve(rq.result == null ? null : rq.result); };
+          rq.onerror = function () { reject(rq.error || new Error('idb-get-error')); };
+        } catch (e) { reject(e); }
+      });
+    });
+  }
+  function idbSet(k, v) {
+    return openDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        try {
+          var tx = db.transaction(OBJ, 'readwrite');
+          tx.objectStore(OBJ).put(v, k);
+          tx.oncomplete = function () { resolve(true); };
+          tx.onerror = function () { reject(tx.error || new Error('idb-set-error')); };
+          tx.onabort = function () { reject(tx.error || new Error('idb-set-abort')); };
+        } catch (e) { reject(e); }
+      });
+    });
+  }
+  function idbDel(k) {
+    return openDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        try {
+          var tx = db.transaction(OBJ, 'readwrite');
+          tx.objectStore(OBJ).delete(k);
+          tx.oncomplete = function () { resolve(true); };
+          tx.onerror = function () { reject(tx.error || new Error('idb-del-error')); };
+        } catch (e) { reject(e); }
+      });
+    });
+  }
+
+  function lsGet(k) { try { return lsOk ? localStorage.getItem(k) : null; } catch (e) { return null; } }
+  function lsSet(k, v) { try { if (!lsOk) return false; localStorage.setItem(k, v); return true; } catch (e) { return false; } }
+  function lsDel(k) { try { if (lsOk) localStorage.removeItem(k); } catch (e) { } }
+
   return {
-    ok: function () { return ok; },
-    get: function (k) { try { return ok ? localStorage.getItem(k) : (mem[k] || null); } catch (e) { return mem[k] || null; } },
-    set: function (k, v) { try { if (ok) localStorage.setItem(k, v); else mem[k] = v; return true; } catch (e) { mem[k] = v; return false; } },
-    del: function (k) { try { if (ok) localStorage.removeItem(k); } catch (e) { } delete mem[k]; }
+    /* 是否有持久化能力（localStorage 或 IndexedDB 任一可用） */
+    ok: function () { return lsOk || !!window.indexedDB; },
+    /* 同步读：仅 localStorage + 内存，用于需要同步值的少量场景 */
+    getSync: function (k) { var v = lsGet(k); return v != null ? v : (mem[k] || null); },
+    /* 异步读：优先 IndexedDB（最新完整），其次 localStorage，最后内存 */
+    get: function (k) {
+      return idbGet(k).then(function (v) {
+        if (v != null) return v;
+        var l = lsGet(k); if (l != null) return l;
+        return mem[k] || null;
+      }).catch(function () {
+        var l = lsGet(k); if (l != null) return l;
+        return mem[k] || null;
+      });
+    },
+    /* 异步写：双写 localStorage + IndexedDB；IndexedDB 失败则清其旧值，避免读到过期数据；都失败才用内存并返回 false */
+    set: function (k, v) {
+      var lsDone = lsSet(k, v);
+      return idbSet(k, v).then(function () {
+        return true;
+      }).catch(function () {
+        return idbDel(k).catch(function () { }).then(function () {
+          if (!lsDone) mem[k] = v;
+          return lsDone;
+        });
+      });
+    },
+    del: function (k) { lsDel(k); delete mem[k]; return idbDel(k).catch(function () { }); }
   };
 })();
 
@@ -1809,31 +1893,39 @@ var Store = (function () {
 var S = null; // 全局状态
 var saveTimer = null;
 var IDX = null, CACHE = {};
+var SAVE_SIZE = 0; // 最近一次保存的数据大小（字符数），用于「设置 → 数据」显示占用空间
 function reindex() { IDX = null; CACHE = {}; }
 function save(now) {
   if (!S) return;
   reindex();
   clearTimeout(saveTimer);
   var run = function () {
-    var ok = Store.set(STORE_KEY, JSON.stringify(S));
-    if (!ok && window.UI) UI.toast('存储空间不足，请到设置里导出备份');
+    var json = JSON.stringify(S);
+    SAVE_SIZE = json.length;
+    Store.set(STORE_KEY, json).then(function (ok) {
+      if (!ok && window.UI) UI.toast('存储空间不足，请到设置里导出备份');
+    });
   };
   if (now) run(); else saveTimer = setTimeout(run, 250);
 }
 function load() {
-  var raw = Store.get(STORE_KEY);
-  if (!raw) {
+  return Store.get(STORE_KEY).then(function (raw) {
+    if (raw) {
+      SAVE_SIZE = raw.length;
+      try { return migrate(JSON.parse(raw)); } catch (e) { return null; }
+    }
     // 第一次打开 v2.0：把旧版班主任工作台（v1.1）和任课教师工作台的数据接过来；两个都用过就合并
-    var got = [];
-    LEGACY_KEYS.forEach(function (k) { var r0 = Store.get(k); if (r0) { try { var o = JSON.parse(r0); if (o && o.settings && o.settings.onboarded) got.push(o); } catch (e) { } } });
-    if (!got.length) return null;
-    try {
-      var vs = got.filter(looksV11)[0], rk = got.filter(function (o) { return !looksV11(o); })[0];
-      if (vs && rk) return mergeLegacy(migrate(rk), migrate(vs));
-      var d = migrate(got[0]); d.from = d.from || 'rk'; return d;
-    } catch (e2) { return null; }
-  }
-  try { return migrate(JSON.parse(raw)); } catch (e) { return null; }
+    return Promise.all(LEGACY_KEYS.map(function (k) { return Store.get(k); })).then(function (vals) {
+      var got = [];
+      vals.forEach(function (r0) { if (r0) { try { var o = JSON.parse(r0); if (o && o.settings && o.settings.onboarded) got.push(o); } catch (e) { } } });
+      if (!got.length) return null;
+      try {
+        var vs = got.filter(looksV11)[0], rk = got.filter(function (o) { return !looksV11(o); })[0];
+        if (vs && rk) return mergeLegacy(migrate(rk), migrate(vs));
+        var d = migrate(got[0]); d.from = d.from || 'rk'; return d;
+      } catch (e2) { return null; }
+    });
+  });
 }
 
 /* ---------- 常量 ---------- */
@@ -7728,7 +7820,7 @@ function renderSetBody() {
       '<div style="display:flex;gap:10px;align-items:center"><button class="btn btn-dark" data-act="ai-test">测试连接</button><span id="aiTestRes" class="muted" style="font-size:13px"></span></div></div>' +
       '<div class="panel set-sec"><div class="panel-title">连不上？</div><div style="font-size:13px;line-height:1.85;color:var(--ink2)">网页直接调用 AI 时，有些服务商会拦截（跨域限制）。DeepSeek、Kimi、OpenAI、Claude 一般可以直接用；如果提示「连不上」，可以：<br>① 换一家服务商试试；② 用开源包里的 <span class="kbd">ai-proxy.js</span>：电脑装好 Node.js 后运行 <span class="kbd">node ai-proxy.js</span>，再把接口地址改成 <span class="kbd">http://127.0.0.1:8787/</span> 加原地址，例如 <span class="kbd">http://127.0.0.1:8787/https://api.deepseek.com</span>。<br>API Key 只保存在这台电脑的浏览器里，不会上传到任何地方。</div></div>';
   } else if (SetP.sec === 'data') {
-    var size = 0; try { size = (Store.get(STORE_KEY) || '').length; } catch (e) { }
+    var size = SAVE_SIZE;
     var days = st.lastBackup ? Math.floor((Date.now() - st.lastBackup) / 86400000) : null;
     h += '<div class="upgrade-tip"><div class="ut-ico">' + ICON.up + '</div><div class="ut-body"><b>升级新版本前，请先保存数据</b>' +
       '<ol><li><b>升级前：</b>点下面的「导出备份」，把备份文件（.json）存好，比如存到 U 盘或网盘。</li>' +
@@ -7923,17 +8015,19 @@ UI.act['w-go'] = function () {
 };
 
 function boot() {
-  S = load();
-  if (!S || !S.settings.onboarded) { S = defaultState(); showWelcome(); return; }
-  UI.shell();
-  var h = (location.hash || '').replace('#/', '');
-  UI.go(UI.pages[h] ? h : 'class');
-  if (S.from) {   // 刚从旧版接过来的数据：提示一次，并存成新版
-    var msg = { 'v1.1': '已把班主任工作台 v1.1 的数据升级到新版：原来的班设为班主任班，学生、座位、成绩、考勤都在', 'rk': '已接上任课教师工作台的数据。在班级栏点「班主任」，设置你当班主任的班', 'merge': '已把班主任工作台 v1.1 和任课教师工作台的数据合并到一起：' + (hrCls() ? hrCls().name : '') + ' 设为班主任班', 'demo': '已载入新版示例数据' }[S.from];
-    delete S.from; save(true);
-    if (msg) setTimeout(function () { UI.toast(msg, 6000); }, 900);
-  }
-  if (!Store.ok()) setTimeout(function () { UI.toast('浏览器禁止了本地存储，关闭页面前请到设置里导出备份'); }, 800);
+  load().then(function (s) {
+    S = s;
+    if (!S || !S.settings.onboarded) { S = defaultState(); showWelcome(); return; }
+    UI.shell();
+    var h = (location.hash || '').replace('#/', '');
+    UI.go(UI.pages[h] ? h : 'class');
+    if (S.from) {   // 刚从旧版接过来的数据：提示一次，并存成新版
+      var msg = { 'v1.1': '已把班主任工作台 v1.1 的数据升级到新版：原来的班设为班主任班，学生、座位、成绩、考勤都在', 'rk': '已接上任课教师工作台的数据。在班级栏点「班主任」，设置你当班主任的班', 'merge': '已把班主任工作台 v1.1 和任课教师工作台的数据合并到一起：' + (hrCls() ? hrCls().name : '') + ' 设为班主任班', 'demo': '已载入新版示例数据' }[S.from];
+      delete S.from; save(true);
+      if (msg) setTimeout(function () { UI.toast(msg, 6000); }, 900);
+    }
+    if (!Store.ok()) setTimeout(function () { UI.toast('浏览器禁止了本地存储，关闭页面前请到设置里导出备份'); }, 800);
+  });
 }
 window.addEventListener('hashchange', function () {
   var h = (location.hash || '').replace('#/', '');

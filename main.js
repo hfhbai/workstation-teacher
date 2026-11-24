@@ -35,7 +35,7 @@ if (!gotLock) {
     // 去掉系统菜单栏，界面更像一个独立应用
     Menu.setApplicationMenu(null);
 
-    win.loadFile(path.join(__dirname, 'index.html'));
+    win.loadFile(path.join(__dirname, 'dist', 'index.html'));
 
     // 外部链接（如 AI 服务商官网）交给系统默认浏览器打开
     win.webContents.setWindowOpenHandler(({ url }) => {

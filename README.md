@@ -43,8 +43,10 @@
 ## 三、开始使用
 
 > **桌面版（Windows）**：下载便携版 exe，双击即可打开，无需安装，数据单独保存在本机用户目录下的 WorkstationTeacher 文件夹。桌面版与网页版功能完全一致，共用同一份代码。
+>
+> **网页版**：直接下载 `dist/index.html`（构建好的单文件），双击用 Chrome 或 Edge 打开即可。开发者自己构建：`npm install` 后 `npm run build`。
 
-1. 下载 `index.html`，用 Chrome 或 Edge 浏览器打开（双击文件，或者把它拖进浏览器窗口）。
+1. 下载 `dist/index.html`，用 Chrome 或 Edge 浏览器打开（双击文件，或者把它拖进浏览器窗口）。
 2. 第一次打开时，选一个老师形象（女老师或男老师），填上你的称呼和任教学科。
 3. 选择开始方式：
    - **先看看示例数据**：载入 3 个虚构的班，其中 3 班是班主任班，带课表、作业、全科成绩、考勤和值日表，可以随便点、随便试。看完点左下角的「开始录入我的班级」，示例数据就会清空。
@@ -374,9 +376,12 @@ AI 助手帮你起草各种材料，结果都可以复制、导出成 Word、继
 
 | 文件 | 作用 |
 |---|---|
-| `index.html` | 工作台本体，打开它就能用 |
+| `dist/index.html` | 网页版工作台本体（构建产物，双击即可用） |
+| `src/` | 源码目录：art.js / core.js / app.js / styles/main.css |
+| `index.html` | Vite 构建入口（源码，不直接运行） |
 | `main.js` | 桌面版（Electron）主进程，打包 exe 用 |
-| `package.json` | 桌面版打包工程配置 |
+| `package.json` | 依赖与打包配置 |
+| `vite.config.mjs` | Vite 构建配置 |
 | `ai-proxy.js` | 可选，AI 连不上的时候用的本机转发小工具 |
 | `CHANGELOG.md` | 更新日志，每个版本改了什么 |
 | `screenshots/` | 说明文档里用到的截图 |

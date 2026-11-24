@@ -2,6 +2,20 @@
 
 > 原名「班主任工作台」。从 2.0 起并入了「任课教师工作台」，改名为「教师班主任工作台」。
 
+## v2.2.0（2026-11-23）
+
+### 源码工程化：拆分 + 构建
+
+- 把单文件 `index.html`（约 7000 行内联代码）拆分为模块化源码目录 `src/`：`art.js`（教室场景与角色 SVG）、`core.js`（工具、存储、常量、数据模型）、`app.js`（业务逻辑与界面）、`styles/main.css`（样式）。
+- 引入 Vite 构建 + `vite-plugin-singlefile`：开发时模块化、便于定位和维护，构建时仍产出**单文件 index.html**，双击即可用。
+- 构建命令：`npm install` 后 `npm run build`（产出 `dist/index.html` 网页版）或 `npm run dist`（产出便携版 exe，位于 `release/`）。
+- 网页版交付物从根目录 `index.html` 变为 `dist/index.html`（构建产物）；桌面版 exe 输出到 `release/` 目录。
+
+### 开发者
+
+- 源码目录 `src/`，入口 `index.html`（Vite 入口），构建配置 `vite.config.mjs`。
+- 新增依赖：`vite`、`vite-plugin-singlefile`。
+
 ## v2.1.0（2026-11-22）
 
 ### 存储升级：告别 5MB 上限

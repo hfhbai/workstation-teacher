@@ -1,6 +1,6 @@
 # 代码审查标准与流程 · 教师班主任工作台
 
-> 适用范围：`hfhbai/workstation-teacher` 仓库全部代码改动（网页版 index.html + 桌面版 Electron 打包）。
+> 适用范围：`hfhbai/workstation-teacher` 仓库全部代码改动（v2.2.1 起：桌面版 Electron 主进程 + preload + `src/` 模块化源码 + Vite 构建）。
 > 目标：统一代码质量标准、降低回归风险、沉淀团队审查习惯。
 > 版本：v1.0（2026-11-23）· 维护人：团队研发负责人
 
@@ -12,7 +12,8 @@
 
 | 特点 | 对审查的影响 |
 |---|---|
-| **单文件 `index.html`（约 7000 行内联 JS + CSS）** | 无法靠模块边界隔离改动，任何修改都需评估全局影响；审查要关注"改动是否只影响预期范围" |
+| **模块化源码 `src/{art,core,app}.js` + Vite 单文件构建** | 已分层：core 管数据与存储、art 管 SVG、app 管界面。**数据层函数必须放在 core.js**（v2.2.0 曾把 `normLayout/looksV11` 等留在 app.js，导致 `migrate()` 抛错、刷新后回欢迎页）。跨模块新增依赖要确认 import/export 成对出现 |
+| **桌面版：主进程 + preload + `app://` 协议** | 渲染进程拿不到 Node；新增能力必须走 preload 白名单 → IPC → 主进程。数据落盘、导出、打印、AI 请求都在主进程，审查要覆盖 IPC 参数校验与失败路径 |
 | **IndexedDB 异步存储 + localStorage 兜底** | 异步时序错误（读写竞态、降级路径）会导致数据丢失，属最高优先级审查项 |
 | **学生隐私数据本地存储** | 姓名、电话、家庭情况等敏感信息，任何"数据外发"路径都要严格审查 |
 | **双形态交付（`file://` 双击 + Electron exe）** | 同一份代码跑在两个环境，审查要覆盖两个运行形态的兼容性 |
@@ -106,7 +107,8 @@
 
 ### 阶段 2：自动化检查（有则执行）
 
-- 语法校验：`node --check` 提取后的脚本（单文件无构建，这是当前最基础的自动门禁）
+- 语法校验：`node --check main.js preload.js tools/smoke-desktop.js`，源码用 `node --input-type=module --check` 逐个检查
+- 桌面冒烟：`npm run test:smoke`（Electron 真实启动，覆盖首启、九页渲染、落盘、重启读回、导出、打印、AI 流式/非流式、错误提示），**合并前必须 18/18 通过**
 - 后续建议引入 ESLint（配 `eslint:recommended` + `no-eval` / `no-implied-eval` 规则），把 73 处 innerHTML 的转义通过 `@html-eslint` 或自定义规则做静态提醒
 
 ### 阶段 3：同行审查（Peer Review）

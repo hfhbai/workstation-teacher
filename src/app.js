@@ -1,5 +1,5 @@
 import { ART } from './art.js';
-import { $, $$, CACHE, CLASS_COLORS, CLASS_KINDS, DEFAULT_REASONS, EXAM_TYPES, HW_KINDS, HW_ORDER, HW_SHELF, HW_ST, IDX, LEGACY_KEYS, PART_PRESETS, PERIOD_PRESETS, S, SAVE_SIZE, SLOT_KINDS, STORE_KEY, STU_TAGS, Store, VERSION, WEEK, avg, clamp, clsColor, daysBetween, deepClone, defaultFull, defaultState, esc, fmtMD, fmtNum, fmtShort, fmtTime, load, migrate, pad2, parseDate, pct, periodsPreset, reindex, round1, save, saveTimer, setIdx, setS, SUBJECT_PRESETS, stuColor, subjectsPreset, sum, todayStr, uid } from './core.js';
+import { $, $$, CACHE, CLASS_COLORS, CLASS_KINDS, DEFAULT_REASONS, DESK_PER, EXAM_TYPES, HW_KINDS, HW_ORDER, HW_SHELF, HW_ST, IDX, LEGACY_KEYS, MAX_GROUPS, PART_PRESETS, PERIOD_PRESETS, S, SAVE_SIZE, SLOT_KINDS, STORE_KEY, STU_TAGS, SUBJECT_PRESETS, Store, VERSION, WEEK, avg, byNo, clamp, clsColor, daysBetween, deepClone, defaultFull, defaultState, esc, fmtMD, fmtNum, fmtShort, fmtTime, fromV11, load, looksV11, mergeLegacy, migrate, normLayout, pad2, parseDate, pct, periodsPreset, reindex, round1, save, saveTimer, setIdx, setS, stuColor, subjectsPreset, sum, todayStr, uid } from './core.js';
 import './styles/main.css';
 
 /* ---------- 示例数据：初二数学，任教 3 个班 ---------- */
@@ -160,15 +160,6 @@ function demoState() {
   return s;
 }
 
-/* ---------- 桌椅排列（每个班单独设置） ---------- */
-var DESK_PER = [[1, '单人单列'], [2, '双人同桌'], [3, '三人一排']];
-var MAX_GROUPS = { 1: 12, 2: 6, 3: 4 };
-function normLayout(lo) {
-  lo = lo && typeof lo === 'object' ? lo : {};
-  var per = [1, 2, 3].indexOf(+lo.per) >= 0 ? +lo.per : 2;
-  var sd = lo.side && typeof lo.side === 'object' ? lo.side : {};
-  return { per: per, auto: lo.auto !== false, groups: clamp(+lo.groups || (per === 1 ? 8 : per === 3 ? 3 : 4), 1, MAX_GROUPS[per]), rows: clamp(+lo.rows || 6, 1, 12), order: lo.order === 'col' ? 'col' : 'row', side: { l: clamp(+sd.l || 0, 0, 2), r: clamp(+sd.r || 0, 0, 2) } };
-}
 /* 按人数自动算：每组几列、几排，尽量接近常见教室比例 */
 function autoLayout(n, per) {
   var g;
@@ -259,7 +250,6 @@ function curCls() {
   if (!c && S.classes.length) { c = S.classes[0]; S.settings.cur = c.id; }
   return c || null;
 }
-function byNo(a, b) { return String(a.no || '').localeCompare(String(b.no || ''), 'zh', { numeric: true }) || a.name.localeCompare(b.name, 'zh'); }
 function studentsOf(cid) { var c = clsById(cid); return c ? c.students.slice().sort(byNo) : []; }
 function studentsByNo() { var out = []; S.classes.forEach(function (c) { out = out.concat(c.students.slice().sort(byNo)); }); return out; }
 function stuClsName(sid) { var c = clsOfStu(sid); return c ? c.name : ''; }
@@ -696,117 +686,6 @@ function dutyOn(cid, ds) { var d = parseDate(ds); return d ? dutyDay(cid, dow7(d
 function splitEven(list, n) { var out = [], base = Math.floor(list.length / n), extra = list.length % n, i = 0; for (var k = 0; k < n; k++) { var len = base + (k < extra ? 1 : 0); out.push(list.slice(i, i + len)); i += len; } return out; }
 function dutyHas(cid) { var d = S.duty[cid] || {}; return Object.keys(d).some(function (k) { return (d[k] || []).length; }); }
 
-/* ---------- 从 v1.1（单个班主任班）迁移 ---------- */
-function looksV11(d) { return d && d.settings && Array.isArray(d.students) && !Array.isArray(d.classes); }
-function fromV11(o) {
-  var s = defaultState(), os = o.settings || {}, t = os.teacher || {};
-  var st = s.settings;
-  ['school', 'stage', 'grade', 'term', 'termStart', 'anim', 'lastBackup', 'maskSeq'].forEach(function (k) { if (os[k] !== undefined) st[k] = os[k]; });
-  st.teacher = { name: t.name || '老师', gender: t.gender === 'M' ? 'M' : 'F', subject: t.subject || '' };
-  if (os.countdown) st.countdown = { label: os.countdown.label || '期末考试', date: os.countdown.date || '' };
-  if (os.ai) st.ai = os.ai;
-  if (Array.isArray(os.reasons) && os.reasons.length) st.reasons = os.reasons;
-  if (Array.isArray(os.subjects) && os.subjects.length) st.subjects = os.subjects.filter(function (x) { return x && x.name; }).map(function (x) { return { name: x.name, full: +x.full > 0 ? +x.full : 100 }; });
-  else st.subjects = subjectsPreset(st.stage);
-  st.periods = periodsPreset(st.stage);
-  st.boardLeft = os.boardLeft || '';
-  st.hrNote = String(os.boardRight || '').split('\n').filter(function (l) { return l.trim() && !/^值日/.test(l.trim()); }).join('\n');
-  st.onboarded = true;
-  var cid = 'c' + Date.now().toString(36);
-  var lo = { per: [1, 2, 3].indexOf(+os.desk) >= 0 ? +os.desk : 2, auto: false, groups: +os.cols || +os.pairs || 4, rows: +os.rows || 6, order: os.seatOrder === 'col' ? 'col' : 'row', side: { l: +os.podL || 0, r: +os.podR || 0 } };
-  var seats = {}, stus = (o.students || []).filter(function (x) { return x && x.id && x.name; });
-  stus.forEach(function (x) {
-    var k = x.seat; if (!k) return;
-    var m = /^pod([LR])(\d)$/.exec(k);
-    seats[x.id] = m ? m[1] + (+m[2] - 1) : k;
-    delete x.seat; delete x.group;
-  });
-  stus.forEach(function (x) { if (!Array.isArray(x.tags)) x.tags = []; if (!Array.isArray(x.comments)) x.comments = []; if (!Array.isArray(x.parents)) x.parents = []; if (x.note === undefined) x.note = ''; });
-  s.classes = [{ id: cid, name: os.className || '我的班级', room: os.room || '', color: 1, students: stus, seats: seats, layout: normLayout(lo) }];
-  st.hr = cid; st.cur = cid;
-  var own = st.teacher.subject;
-  s.exams = (o.exams || []).filter(function (e) { return e && e.id; }).map(function (e) {
-    var subs = (e.subjects || []).filter(function (x) { return x && x.name; });
-    var mine = own ? subs.filter(function (x) { return x.name === own; })[0] : null;
-    var nx = { id: e.id, name: e.name || '考试', date: e.date || todayStr(), type: e.type || '其他', cids: [cid], own: !!mine, parts: [{ name: '成绩', full: mine ? (+mine.full || 100) : 100 }], scores: {}, subs: subs.filter(function (x) { return x !== mine; }).map(function (x) { return { name: x.name, full: +x.full > 0 ? +x.full : 100 }; }), ss: {} };
-    Object.keys(e.scores || {}).forEach(function (sid) {
-      var row = e.scores[sid] || {};
-      if (mine && row[mine.name] !== undefined) nx.scores[sid] = { '成绩': row[mine.name] };
-      nx.subs.forEach(function (sb) { if (row[sb.name] !== undefined) { if (!nx.ss[sid]) nx.ss[sid] = {}; nx.ss[sid][sb.name] = row[sb.name]; } });
-    });
-    return nx;
-  });
-  s.attendance = o.attendance && typeof o.attendance === 'object' ? o.attendance : {};
-  s.points = (o.points || []).filter(function (p) { return p && p.sid; }).map(function (p) { p.cid = cid; return p; });
-  s.records = Array.isArray(o.records) ? o.records : [];
-  s.todos = Array.isArray(o.todos) ? o.todos : [];
-  s.chats = Array.isArray(o.chats) ? o.chats : [];
-  s.demo = !!o.demo;
-  s.from = 'v1.1';
-  return s;
-}
-
-/* ---------- 两个旧版都用过：任课教师工作台的数据为底，把 v1.1 的班合并进来设为班主任班 ---------- */
-function mergeLegacy(base, v) {
-  if (v.demo && !base.demo) { base.from = 'rk'; return base; }
-  if (base.demo && !v.demo) return v;
-  if (base.demo && v.demo) { var dm = demoState(); dm.settings.teacher = base.settings.teacher; dm.settings.ai = base.settings.ai; dm.from = 'demo'; return dm; }
-  var vc = v.classes[0], st = base.settings, vs = v.settings, idm = {};
-  function nn(x) { return String(x || '').replace(/[\s（）()班]/g, ''); }
-  function re(sid) { return idm[sid] || sid; }
-  function remap(o) { var n = {}; Object.keys(o || {}).forEach(function (k) { n[re(k)] = o[k]; }); return n; }
-  var target = base.classes.filter(function (c) { return nn(c.name) === nn(vc.name); })[0];
-  if (target) {   // 同名的班，名单大半对得上才算同一个班
-    var names = {}; target.students.forEach(function (x) { names[x.name] = 1; });
-    var hit = vc.students.filter(function (x) { return names[x.name]; }).length;
-    if (!vc.students.length || hit / vc.students.length < 0.5) { vc.name = vc.name + '（班主任）'; target = null; }
-  }
-  if (target) {
-    // 每个学生只能对上一次：先按姓名 + 学号对，再按姓名；同名的按学号顺序一一配对，不会把两个人并成一个
-    var pool = target.students.slice().sort(byNo);
-    function take(x) {
-      var c1 = pool.filter(function (m) { return m.name === x.name && x.no && String(m.no) === String(x.no); });
-      var c = c1.length ? c1 : pool.filter(function (m) { return m.name === x.name; });
-      if (!c.length) return null;
-      pool.splice(pool.indexOf(c[0]), 1); return c[0];
-    }
-    vc.students.slice().sort(byNo).forEach(function (x) {
-      var m = take(x);
-      if (!m) { idm[x.id] = uid('stu'); x.id = idm[x.id]; target.students.push(x); return; }
-      idm[x.id] = m.id;
-      ['birthday', 'role', 'family', 'familyNote', 'study', 'personality', 'health', 'boarding', 'no', 'note'].forEach(function (k) { if (x[k] !== undefined && x[k] !== '' && (m[k] === undefined || m[k] === '')) m[k] = x[k]; });
-      if ((!m.parents || !m.parents.length) && (x.parents || []).length) m.parents = x.parents;
-      (x.tags || []).forEach(function (t) { if ((m.tags || (m.tags = [])).indexOf(t) < 0) m.tags.push(t); });
-      m.comments = (m.comments || []).concat(x.comments || []);
-    });
-  } else {
-    target = vc;
-    vc.students.forEach(function (x) { idm[x.id] = uid('stu'); x.id = idm[x.id]; });
-    vc.seats = remap(vc.seats);
-    var used = {}; base.classes.forEach(function (c) { used[(c.color || 0) % CLASS_COLORS.length] = 1; });
-    for (var ci = 0; ci < CLASS_COLORS.length; ci++) if (!used[ci]) { vc.color = ci; break; }
-    base.classes.unshift(vc);
-  }
-  var tid = target.id;
-  st.hr = tid; st.cur = tid;
-  st.subjects = vs.subjects; st.hrNote = vs.hrNote; st.boardLeft = vs.boardLeft;
-  Object.keys(v.attendance).forEach(function (d) { var day = base.attendance[d] || (base.attendance[d] = {}); Object.keys(v.attendance[d]).forEach(function (sid) { day[re(sid)] = v.attendance[d][sid]; }); });
-  v.records.forEach(function (r) { r.sid = re(r.sid); base.records.push(r); });
-  v.points.forEach(function (p) { p.sid = re(p.sid); p.cid = tid; base.points.push(p); });
-  base.todos = base.todos.concat(v.todos); base.chats = base.chats.concat(v.chats);
-  v.exams.forEach(function (e) {
-    var be = base.exams.filter(function (x) { return x.name === e.name && (x.cids.indexOf(tid) >= 0 || (x.date === e.date && x.parts.length === 1)); })[0];
-    if (!be) { e.id = uid('ex'); e.cids = [tid]; e.scores = remap(e.scores); e.ss = remap(e.ss); base.exams.push(e); return; }
-    if (be.cids.indexOf(tid) < 0) be.cids.push(tid);
-    be.subs = be.subs || []; be.ss = be.ss || {};
-    e.subs.forEach(function (sb) { if (!be.subs.some(function (q) { return q.name === sb.name; })) be.subs.push(sb); });
-    var ss = remap(e.ss); Object.keys(ss).forEach(function (sid) { var r = be.ss[sid] || (be.ss[sid] = {}); Object.keys(ss[sid]).forEach(function (k) { r[k] = ss[sid][k]; }); });
-    if (e.own && be.own !== false && be.parts.length === 1) { var sc = remap(e.scores); Object.keys(sc).forEach(function (sid) { if (!be.scores[sid]) { be.scores[sid] = {}; be.scores[sid][be.parts[0].name] = sc[sid]['成绩']; } }); }
-  });
-  base.from = 'merge';
-  return base;
-}
-
 /* ---------- 示例数据：初二（3）班是班主任班 ---------- */
 function addDemoHomeroom(s) {
   var R = ART.rng(20261104);
@@ -939,6 +818,7 @@ var ICON = (function () {
     fit: i('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
     lock: i('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', ' width="14" height="14"'),
     down: i('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>'),
+    folder: i('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
     up: i('<path d="M12 20V9M7 14l5-5 5 5M5 4h14"/>'),
     trash: i('<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/>'),
     copy: i('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'),
@@ -1193,6 +1073,10 @@ function updateFsBtn() {
   b.title = on ? '退出全屏（Esc）' : '全屏显示整个工作台（适合投屏上课）';
 }
 UI.act['fullscreen'] = function () {
+  if (window.desktop && window.desktop.toggleFullscreen) {   // 桌面版：整窗全屏，Esc 退出
+    window.desktop.toggleFullscreen().then(function (on) { if (on !== undefined) updateFsBtn(); });
+    return;
+  }
   var el = document.documentElement;
   try {
     if (isFull()) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
@@ -1231,8 +1115,16 @@ UI.key['gsearch'] = function (el, e) {
   if (e.key === 'Enter') { var b = $('#gsearchPop .search-pop button'); if (b) b.click(); }
 };
 
-/* 下载工具 */
+/* 下载工具：网页版走浏览器下载；桌面版把内容交给主进程弹「另存为」，老师能自己选存到桌面、U 盘或网盘目录 */
 function downloadFile(name, content, type) {
+  if (window.desktop && window.desktop.storage && window.desktop.storage.exportFile && !(content instanceof Blob)) {
+    if (window.__wtSmoke) { window.__wtSmoke.exports.push({ name: name, size: String(content).length }); UI.toast('已导出：' + name); return; }
+    window.desktop.storage.exportFile(name, String(content)).then(function (r) {
+      if (!r) { UI.toast('导出失败，请稍后重试'); return; }
+      UI.toast(r.same ? '没有选保存位置，已存到数据目录：' + r.path : '已保存到：' + r.path, 4200);
+    }).catch(function (e) { UI.toast('导出失败：' + (e && e.message ? e.message : '未知错误')); });
+    return;
+  }
   var blob = content instanceof Blob ? content : new Blob([content], { type: type || 'text/plain;charset=utf-8' });
   var a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = name;
@@ -2550,6 +2442,7 @@ UI.act['duty-print'] = function () {
   h += '</tr>';
   for (var r = 0; r < mx; r++) { h += '<tr>'; cols.forEach(function (l) { h += '<td' + (r === 0 ? ' class="lead"' : '') + '>' + (l[r] ? esc(l[r].name) : '') + '</td>'; }); h += '</tr>'; }
   h += '</table><script>setTimeout(function(){window.print()},300)<\/script></body></html>';
+  if (window.desktop && window.desktop.print) { if (window.__wtSmoke) { window.__wtSmoke.prints.push(h.length); UI.toast('已发起打印'); return; } window.desktop.print(h).then(function (r) { if (r && !r.ok) UI.toast('没有打印（已取消或打印机不可用）'); }); return; }
   var win = window.open('', '_blank'); if (!win) { UI.toast('浏览器拦截了新窗口，请允许弹出窗口'); return; }
   win.document.write(h); win.document.close();
 };
@@ -2832,6 +2725,7 @@ UI.act['tt-print'] = function () {
     h += '</tr>';
   });
   h += '</table><script>setTimeout(function(){window.print()},300)<\/script></body></html>';
+  if (window.desktop && window.desktop.print) { if (window.__wtSmoke) { window.__wtSmoke.prints.push(h.length); UI.toast('已发起打印'); return; } window.desktop.print(h).then(function (r) { if (r && !r.ok) UI.toast('没有打印（已取消或打印机不可用）'); }); return; }
   var w = window.open('', '_blank');
   if (!w) { UI.toast('浏览器拦截了新窗口，请允许弹出窗口'); return; }
   w.document.write(h); w.document.close();
@@ -3082,6 +2976,7 @@ UI.act['ctt-print'] = function () {
     if (any) h += row + '</tr>';
   });
   h += '</table><script>setTimeout(function(){window.print()},300)<\/script></body></html>';
+  if (window.desktop && window.desktop.print) { if (window.__wtSmoke) { window.__wtSmoke.prints.push(h.length); UI.toast('已发起打印'); return; } window.desktop.print(h).then(function (r) { if (r && !r.ok) UI.toast('没有打印（已取消或打印机不可用）'); }); return; }
   var w = window.open('', '_blank');
   if (!w) { UI.toast('浏览器拦截了新窗口，请允许弹出窗口'); return; }
   w.document.write(h); w.document.close();
@@ -4895,6 +4790,55 @@ var AI_PRESETS = [
 ];
 function presetOf(id) { for (var i = 0; i < AI_PRESETS.length; i++) if (AI_PRESETS[i].id === id) return AI_PRESETS[i]; return AI_PRESETS[AI_PRESETS.length - 1]; }
 
+/* 桌面版：请求由主进程发起（不受跨域限制），流式数据经回调回灌，解析格式与网页版保持一致 */
+function streamDesktop(url, req, onDelta, signal) {
+  var full = '', buf = '', bodyText = '';
+  function push(t) { if (t) { full += t; onDelta(t, full); } }
+  function line(ln) {
+    ln = ln.trim(); if (ln.indexOf('data:') !== 0) return;
+    var p = ln.slice(5).trim(); if (!p || p === '[DONE]') return;
+    try {
+      var j = JSON.parse(p);
+      if (j.error) throw AIC.httpErr(400, JSON.stringify(j.error));
+      if (j.type === 'content_block_delta' && j.delta) push(j.delta.text || '');
+      else if (j.choices && j.choices[0] && j.choices[0].delta) push(j.choices[0].delta.content || '');
+    } catch (e) { if (e && e.isAI) throw e; }
+  }
+  function feed(text, isJson) {   // 非流式响应整体进 bodyText；流式响应按行解析 SSE
+    if (isJson) { bodyText += text; return; }
+    buf += text;
+    var lines = buf.split('\n'); buf = lines.pop();
+    try { lines.forEach(line); } catch (e) { if (e && e.isAI) throw e; }
+  }
+  return new Promise(function (resolve, reject) {
+    var aborted = false, ctype = '', abortedFail = false;
+    function onAbort() { aborted = true; }
+    if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort); }
+    function clean() { if (signal && signal.removeEventListener) signal.removeEventListener('abort', onAbort); }
+    window.desktop.aiFetch({ url: url, headers: req.headers || {}, body: req.body || '' }, function (msg) {
+      if (!ctype && msg.contentType) ctype = msg.contentType;
+      if (!ctype && msg.chunk && /^\s*[[{]/.test(msg.chunk)) ctype = 'application/json';
+      try { feed(msg.chunk || '', ctype.indexOf('application/json') >= 0); } catch (e) { if (e && e.isAI) abortedFail = e; }
+    }).then(function (r) {
+      clean();
+      if (abortedFail) return reject(abortedFail);
+      if (aborted || (r && r.aborted)) { var ab = new Error('已停止生成'); ab.isAI = true; ab.abort = true; return reject(ab); }
+      if (!r) { var e0 = new Error('桌面通道没有返回结果'); e0.isAI = true; return reject(e0); }
+      if (r.error) { var e1 = new Error('连不上 AI 服务：' + r.error); e1.isAI = true; return reject(e1); }
+      if (!r.ok) return reject(AIC.httpErr(r.status, r.text || bodyText || ''));
+      if (r.text) { try { feed(r.text, false); } catch (e) { if (e && e.isAI) return reject(e); } }
+      else if (bodyText) {
+        try {
+          var j = JSON.parse(bodyText);
+          var t = j.choices && j.choices[0] && j.choices[0].message ? j.choices[0].message.content : (j.content && j.content[0] ? j.content[0].text : '');
+          push(t || '');
+        } catch (e2) { }
+      }
+      resolve(full);
+    }).catch(function (e) { clean(); reject(e); });
+  });
+}
+
 function tempOf(a) { var t = parseFloat(a.temp); return isNaN(t) ? 0.7 : Math.max(0, Math.min(1.5, t)); }
 var AIC = {
   ready: function () { var a = S.settings.ai; return !!(a.base && a.model && (a.key || /localhost|127\.0\.0\.1/.test(a.base))); },
@@ -4917,6 +4861,7 @@ var AIC = {
     }
     var full = '';
     function push(t) { if (t) { full += t; onDelta(t, full); } }
+    if (window.desktop && window.desktop.aiFetch) return streamDesktop(url, req, onDelta, signal);
     return fetch(url, req).then(function (res) {
       if (!res.ok) return res.text().then(function (t) { throw AIC.httpErr(res.status, t); });
       var ct = res.headers.get('content-type') || '';
@@ -4949,7 +4894,7 @@ var AIC = {
     }).catch(function (e) {
       if (e && e.isAI) throw e;
       if (e && e.name === 'AbortError') { var ab = new Error('已停止生成'); ab.isAI = true; ab.abort = true; throw ab; }
-      var ne = new Error('连不上 AI 服务。常见原因：① 网络不通或地址填错；② 这家服务不允许网页直接调用（跨域限制）。可以换 DeepSeek、Kimi 等试试，或运行开源包里的 ai-proxy.js 做本地中转。');
+      var ne = new Error(window.desktop ? '连不上 AI 服务。常见原因：① 网络不通或接口地址填错；② 公司网络/代理拦截了请求；③ 服务商地址写错。请到「设置 → AI 接口 → 测试连接」再试一次。' : '连不上 AI 服务。常见原因：① 网络不通或地址填错；② 这家服务不允许网页直接调用（跨域限制）。可以换 DeepSeek、Kimi 等试试，或运行开源包里的 ai-proxy.js 做本地中转。');
       ne.isAI = true; throw ne;
     });
   },
@@ -5782,14 +5727,14 @@ function renderSetBody() {
     h += '<div class="upgrade-tip"><div class="ut-ico">' + ICON.up + '</div><div class="ut-body"><b>升级新版本前，请先保存数据</b>' +
       '<ol><li><b>升级前：</b>点下面的「导出备份」，把备份文件（.json）存好，比如存到 U 盘或网盘。</li>' +
       '<li><b>升级后：</b>打开新版本，到「设置 → 数据与备份」点「从备份恢复」，选这个备份文件，数据就都回来了，接着用就行。新版本第一次打开时，欢迎页上也有「从备份恢复」。</li></ol>' +
-      '<small>在同一个浏览器里用新文件替换旧文件，一般会自动沿用原来的数据；换了电脑、换了浏览器，或者打开后数据没出现，用备份恢复即可。旧版本导出的备份，新版本都能导入。</small>' +
+      '<small>' + (window.desktop ? '桌面版的数据跟着程序的本机文件走，直接把新版程序打开就能接着用；换了电脑时，在新电脑上用备份恢复即可。旧版本（网页版/旧桌面版）导出的备份，新版本都能导入。' : '在同一个浏览器里用新文件替换旧文件，一般会自动沿用原来的数据；换了电脑、换了浏览器，或者打开后数据没出现，用备份恢复即可。旧版本导出的备份，新版本都能导入。') + '</small>' +
       '<div class="ut-foot">当前版本 v' + VERSION + ' · ' + (st.lastBackup ? '上次备份：' + fmtTime(st.lastBackup) + (days >= 7 ? '，<span class="dn">已经 ' + days + ' 天没备份了</span>' : '') : '<span class="dn">还没有备份过</span>') + '<button class="btn btn-dark btn-sm" data-act="backup">' + ICON.down + '现在导出备份</button></div></div></div>' +
-      '<div class="panel set-sec"><div class="panel-title">数据与备份</div><div class="panel-sub">所有数据只保存在这台电脑的浏览器里，不会上传。清理浏览器数据、换电脑、升级新版本前，请先导出备份。</div>' +
+      '<div class="panel set-sec"><div class="panel-title">数据与备份</div><div class="panel-sub">' + (window.desktop ? '所有数据只保存在这台电脑的本机文件里（' + esc(DataP.info.dataDir || '数据目录') + '），不会上传。程序每天第一次保存时会自动留一份备份，最多保留 10 份。换电脑前请先导出备份。' : '所有数据只保存在这台电脑的浏览器里，不会上传。清理浏览器数据、换电脑、升级新版本前，请先导出备份。') + '</div>' +
       '<div class="info-grid" style="margin-bottom:16px"><div class="k">当前数据</div><div>' + S.classes.length + ' 个班 · ' + allStudents().length + ' 名学生 · ' + Object.keys(S.tt).length + ' 格课表 · ' + S.exams.length + ' 场考试 · ' + S.hw.length + ' 次作业 · ' + S.points.length + ' 条点评' + (hrCls() ? ' · ' + Object.keys(S.attendance).length + ' 天考勤 · ' + S.records.length + ' 条成长记录' : '') + ' · ' + S.chats.length + ' 个 AI 对话</div>' +
       '<div class="k">占用空间</div><div class="num">' + (size / 1024).toFixed(1) + ' KB</div>' +
       '<div class="k">上次备份</div><div>' + (st.lastBackup ? fmtTime(st.lastBackup) : '<span class="dn">还没有备份过</span>') + '</div>' +
       '<div class="k">存储状态</div><div>' + (Store.ok() ? '正常' : '<span class="dn">浏览器禁止了本地存储，关闭页面后数据会丢失，请及时导出备份</span>') + '</div></div>' +
-      '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-dark" data-act="backup">' + ICON.down + '导出备份</button><label class="btn btn-light" style="cursor:pointer">' + ICON.up + '从备份恢复<input type="file" accept=".json" hidden data-chg="restore"></label></div></div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-dark" data-act="backup">' + ICON.down + '导出备份</button><label class="btn btn-light" style="cursor:pointer">' + ICON.up + '从备份恢复<input type="file" accept=".json" hidden data-chg="restore"></label>' + (window.desktop ? '<button class="btn btn-light" data-act="open-data-dir">' + ICON.folder + '打开数据文件夹</button>' : '') + '</div></div>' +
       '<div class="panel set-sec"><div class="panel-title">重新开始</div><div class="panel-sub">以下操作会覆盖当前数据，建议先导出备份</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-light" data-act="load-demo">载入示例数据</button><button class="btn btn-light" data-act="wipe" style="color:var(--red)">' + ICON.trash + '清空全部数据</button></div></div>';
   } else if (SetP.sec === 'about') {
     h += '<div class="panel set-sec"><div style="display:flex;gap:14px;align-items:center">' + brandMark().replace('class="brand-mark"', 'class="brand-mark" style="width:52px;height:52px"') + '<div><div style="font-size:18px;font-weight:700">教师班主任工作台</div><div class="muted" style="font-size:13px">个人工作台系列 · 第 1 期 · v' + VERSION + '</div></div></div>' +
@@ -5797,6 +5742,7 @@ function renderSetBody() {
       '<div style="font-size:13px;line-height:1.8;color:var(--ink2);margin-top:12px;padding:12px 14px;background:var(--fill);border-radius:12px"><b style="color:var(--ink)">开源协议</b><br>个人可以免费使用、修改和二次开发，分享时请保留作者署名和协议；禁止任何形式的商业使用。完整条款见随软件附带的 LICENSE 文件。</div>' +
       '<div class="dev-info"><b>开发者</b><div class="info-grid"><div class="k">全网渠道</div><div>@赛博老爸</div>' +
       '<div class="k">商用及合作开发</div><div class="dev-mail"><a href="mailto:' + DEV_MAIL + '">' + DEV_MAIL + '</a><button class="btn btn-xs btn-light" data-act="copy-txt" data-t="' + DEV_MAIL + '">复制</button></div></div></div>' +
+      (window.desktop ? '<div id="aboutEnv" style="font-size:12.5px;color:var(--muted);margin-top:10px">运行环境：Windows 桌面版</div>' : '') +
       '<div class="sign" style="padding:14px 0 0;font-size:11px">Developed by @赛博老爸</div></div>';
   }
   el.innerHTML = h;
@@ -5879,6 +5825,20 @@ UI.act['ai-test'] = function () {
   }).catch(function (e) { r.innerHTML = '<span class="dn" style="white-space:pre-line">' + esc(e.message) + '</span>'; });
 };
 /* 数据 */
+/* 桌面版：数据目录信息（设置页显示用），主进程异步给，拿到后刷新一次设置页 */
+var DataP = { info: {} };
+if (window.desktop && window.desktop.storage && window.desktop.storage.info) {
+  window.desktop.storage.info().then(function (i) { DataP.info = i || {}; if (UI.page === 'settings' && SetP.sec === 'data') renderSetBody(); }).catch(function () { });
+  if (window.desktop.info) {
+    window.desktop.info().then(function (i) {
+      DataP.info = i || DataP.info;
+      var el = document.getElementById('aboutEnv');
+      if (el && i) el.textContent = '运行环境：Windows 桌面版 · Electron ' + i.electron + ' · Chromium ' + i.chrome + (i.dataDir ? ' · 数据目录 ' + i.dataDir : '');
+    }).catch(function () { });
+  }
+}
+UI.act['open-data-dir'] = function () { if (window.desktop) window.desktop.openDataDir(); };
+
 UI.act['backup'] = function () {
   S.settings.lastBackup = Date.now(); save(true);
   var d = new Date();
@@ -5993,3 +5953,13 @@ window.addEventListener('hashchange', function () {
 boot();
 
 
+
+/* ---------- 给自动化冒烟测试用的接口：只在 WT_SMOKE 模式（主进程注入 window.__WT_SMOKE_READY）下挂载，正式使用不暴露 ---------- */
+if (window.__WT_SMOKE_READY) {
+  window.__WT = {
+    UI: UI, getS: function () { return S; }, AIC: AIC, hrCls: hrCls, renderDutyModal: renderDutyModal,
+    setDuty: function (cid) { Duty.cid = cid; },
+    tpls: function () { return TPLS.filter(function (t) { return t.cat !== 'hidden'; }).length; },
+    cats: function () { return TPL_CATS.map(function (c) { return c[1]; }); },
+  };
+}

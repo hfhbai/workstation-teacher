@@ -1,7 +1,7 @@
 # 教师班主任工作台 · 使用说明
 
-> 个人工作台系列 · 第 1 期 · 当前版本 v2.0.0
-> 由原来的「班主任工作台」和「任课教师工作台」合并而成。一个文件，双击就能打开。给当班主任、同时也教课的老师，不当班主任的任课老师也能用。每次更新的内容见 [CHANGELOG.md](CHANGELOG.md)。
+> 个人工作台系列 · 第 1 期 · 当前版本 v2.2.1（Windows 桌面版）
+> 由原来的「班主任工作台」和「任课教师工作台」合并而成。**双击 exe 就能用**，不用安装运行环境，数据只在自己电脑上。给当班主任、同时也教课的老师，不当班主任的任课老师也能用。每次更新的内容见 [CHANGELOG.md](CHANGELOG.md)。
 
 ![教室](screenshots/classroom.png)
 
@@ -42,11 +42,13 @@
 
 ## 三、开始使用
 
-> **桌面版（Windows）**：下载便携版 exe，双击即可打开，无需安装，数据单独保存在本机用户目录下的 WorkstationTeacher 文件夹。桌面版与网页版功能完全一致，共用同一份代码。
+> **主交付物：Windows 桌面版 exe**。下载 `WorkstationTeacher-v2.2.1-portable.exe`，双击就打开了，**不需要安装 Node.js、不需要装浏览器、不需要手动开任何服务**。运行所需的全部组件（Electron 运行时、界面、主进程、预加载脚本）都打在同一个 exe 里。
 >
-> **网页版**：直接下载 `dist/index.html`（构建好的单文件），双击用 Chrome 或 Edge 打开即可。开发者自己构建：`npm install` 后 `npm run build`。
+> 数据存在电脑本机的 `%APPDATA%\WorkstationTeacher\workspace.json`（设置页有「打开数据文件夹」按钮），每天第一次保存时自动在 `backups` 子目录留一份，最多留 10 份。
+>
+> 网页版 `dist/index.html` 只是开发调试与应急备份用的同源构建，不是交付形态。
 
-1. 下载 `dist/index.html`，用 Chrome 或 Edge 浏览器打开（双击文件，或者把它拖进浏览器窗口）。
+1. 双击 exe，等一两秒出现「你好，我是你的教师班主任工作台」。
 2. 第一次打开时，选一个老师形象（女老师或男老师），填上你的称呼和任教学科。
 3. 选择开始方式：
    - **先看看示例数据**：载入 3 个虚构的班，其中 3 班是班主任班，带课表、作业、全科成绩、考勤和值日表，可以随便点、随便试。看完点左下角的「开始录入我的班级」，示例数据就会清空。
@@ -55,7 +57,7 @@
 
 ![欢迎页](screenshots/welcome.png)
 
-> **重要**：数据保存在你当前使用的这个浏览器里。换电脑、换浏览器、清理浏览器数据之前，请先到「设置 → 数据与备份」点「导出备份」，到新电脑上再用「从备份恢复」导入。建议每周备份一次。
+> **重要**：数据保存在本机文件里，卸载/删除程序不会删数据，但重装系统、换电脑前请先到「设置 → 数据与备份」点「导出备份」，到新电脑上再用「从备份恢复」导入。建议每周备份一次。
 
 ---
 
@@ -376,13 +378,17 @@ AI 助手帮你起草各种材料，结果都可以复制、导出成 Word、继
 
 | 文件 | 作用 |
 |---|---|
-| `dist/index.html` | 网页版工作台本体（构建产物，双击即可用） |
+| `release/WorkstationTeacher-v*-portable.exe` | **交付物**：Windows 免安装程序，双击即用 |
+| `main.js` | 桌面版主进程：`app://` 协议、本机文件存储、AI 请求、导出/打印、单实例锁 |
+| `preload.js` | 预加载脚本：只把明确的能力（存储/导出/打印/AI）暴露给界面，界面碰不到 Node |
+| `dist/index.html` | 界面构建产物，被主进程以 `app://local/index.html` 载入（不是交付形态） |
 | `src/` | 源码目录：art.js / core.js / app.js / styles/main.css |
 | `index.html` | Vite 构建入口（源码，不直接运行） |
-| `main.js` | 桌面版（Electron）主进程，打包 exe 用 |
-| `package.json` | 依赖与打包配置 |
+| `build/icon.ico` | 程序图标 |
+| `package.json` | 依赖与打包配置（electron-builder） |
 | `vite.config.mjs` | Vite 构建配置 |
-| `ai-proxy.js` | 可选，AI 连不上的时候用的本机转发小工具 |
+| `tools/smoke-desktop.js` | 桌面版冒烟测试（用 Electron 真跑九页 + 存储 + AI + 导出 + 打印） |
+| `ai-proxy.js` | 仅网页调试版需要：浏览器连不上 AI 时用的本机转发小工具 |
 | `CHANGELOG.md` | 更新日志，每个版本改了什么 |
 | `screenshots/` | 说明文档里用到的截图 |
 | `LICENSE` | 开源协议全文 |
@@ -395,7 +401,30 @@ AI 助手帮你起草各种材料，结果都可以复制、导出成 Word、继
 - ✅ 分享时要保留原作者署名和本协议，修改后的版本也必须继续使用本协议
 - ❌ **禁止任何形式的商业使用**，包括但不限于：出售或付费下载、收费安装或部署、作为付费产品或服务的一部分、用于营利机构的经营活动、加入广告牟利、用于付费课程或付费社群
 
-## 十、开发者
+## 十、开发者构建
+
+```bash
+npm install          # 安装依赖（.npmrc 已配国内镜像）
+npm run build        # 构建界面到 dist/
+npm run start        # 本机以桌面版方式运行（不打包）
+npm run test:smoke   # 桌面版冒烟测试：九页渲染 / 落盘 / 重启读回 / AI 流式 / 导出 / 打印
+npm run dist         # 打包 Windows 免安装 exe → release/
+```
+
+打包配置在 `package.json` 的 `build` 字段：`files` 只带 `dist/**`、`main.js`、`preload.js`、`package.json`；`extraResources` 附带网页调试用的 `ai-proxy.js`；输出目录 `release`；目标 `portable`（x64）；`requestedExecutionLevel` 为 `asInvoker`，普通用户双击即可运行，不需要管理员权限。
+
+**Windows 运行时**：`electronDist` 指向仓库根目录的 `dist-electron-win`（不在 git 里，体积约 300MB），首次打包前执行：
+
+```bash
+mkdir -p dist-electron-win && cd dist-electron-win
+curl -L -o e.zip https://npmmirror.com/mirrors/electron/45.4.1/electron-v45.4.1-win32-x64.zip
+unzip -q e.zip && mv electron-v45.4.1-win32-x64 electron && rm e.zip ../.zip 2>/dev/null
+rm -f electron/resources/default_app.asar
+```
+
+（在 Windows 机器上打包可跳过这一步，`npm run dist` 会自动使用 npm 安装的 Electron 运行时。）
+
+## 十一、开发者
 
 - 全网渠道：@赛博老爸
 - 商用及合作开发：cyberdaddyleo@outlook.com

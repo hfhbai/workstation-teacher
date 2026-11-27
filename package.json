@@ -1,15 +1,17 @@
 {
   "name": "workstation-teacher",
-  "version": "2.2.0",
-  "description": "教师班主任工作台：班主任班的学生档案、考勤、全科成绩、班级课表与值日表，加上任教各班的课表、教学进度、作业和单科成绩分析。单文件，数据只存在本机。",
+  "version": "2.2.1",
+  "description": "教师班主任工作台（桌面版）：班主任班的学生档案、考勤、全科成绩、班级课表与值日表，加上任教各班的课表、教学进度、作业和单科成绩分析。双击 exe 即用，无需安装运行环境，数据只存在本机。",
   "main": "main.js",
   "author": "赛博老爸",
   "license": "SEE LICENSE IN LICENSE",
   "scripts": {
-    "start": "electron .",
+    "start": "vite build && electron .",
     "dev": "vite",
     "build": "vite build",
-    "dist": "vite build && electron-builder --win portable"
+    "dist": "vite build && electron-builder --win portable",
+    "dist:dir": "vite build && electron-builder --win dir",
+    "test:smoke": "vite build && node tools/smoke-desktop.js"
   },
   "devDependencies": {
     "electron": "^45.4.1",
@@ -20,16 +22,18 @@
   "build": {
     "appId": "cn.cyberdad.workstation-teacher",
     "productName": "教师班主任工作台",
+    "copyright": "Copyright © 2026 赛博老爸",
     "files": [
-      "dist/index.html",
+      "dist/**/*",
       "main.js",
-      "ai-proxy.js",
-      "screenshots/**/*",
-      "LICENSE"
+      "preload.js",
+      "package.json"
     ],
     "directories": {
-      "output": "release-build"
+      "output": "release"
     },
+    "asar": true,
+    "compression": "normal",
     "win": {
       "target": [
         {
@@ -38,10 +42,16 @@
             "x64"
           ]
         }
-      ]
+      ],
+      "icon": "build/icon.ico",
+      "requestedExecutionLevel": "asInvoker"
     },
     "portable": {
-      "artifactName": "WorkstationTeacher-v${version}-portable.exe"
-    }
+      "artifactName": "WorkstationTeacher-v${version}-portable.${ext}"
+    },
+    "electronDist": "dist-electron-win",
+    "extraResources": [
+      "ai-proxy.js"
+    ]
   }
 }

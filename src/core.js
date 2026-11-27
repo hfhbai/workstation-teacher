@@ -4,7 +4,7 @@ import { ART } from './art.js';
 /* =========================================================
    CORE · 工具函数、存储、数据模型（多班级）、示例数据、查询与统计
    ========================================================= */
-var VERSION = '2.2.0';
+var VERSION = '2.2.1';
 var STORE_KEY = 'bzr-workbench-v2';
 /* 旧版本的数据：v1.1 班主任工作台（单个班）、任课教师工作台。第一次打开 v2.0 时自动接过来，旧数据原样保留 */
 var LEGACY_KEYS = ['bzr-workbench-v1', 'rk-workbench-v1'];
@@ -31,7 +31,17 @@ function fmtNum(v, d) { if (v === null || v === undefined || isNaN(v)) return '�
 function pct(v) { if (v === null || v === undefined || isNaN(v)) return '—'; return Math.round(v * 1000) / 10 + '%'; }
 function deepClone(o) { return JSON.parse(JSON.stringify(o)); }
 
-/* ---------- 存储：IndexedDB（大容量）优先，localStorage 兜底，都不可用降级为内存 ---------- */
+/* ---------- 存储：桌面版写文件（主进程），网页版 IndexedDB（大容量）优先，localStorage 兜底，都不可用降级为内存 ---------- */
+/* 桌面版（Electron）通过 preload 暴露的 window.desktop 读写本机文件，不依赖浏览器存储位置，也不受 5MB 限制 */
+var DT_STORE = (typeof window !== 'undefined' && window.desktop && window.desktop.storage) || null;
+/* 桌面版导入时的兼容读取：先在桌面数据里找，再回头读浏览器里可能残留的旧版数据 */
+function legacyLoad() {
+  return Promise.all(LEGACY_KEYS.map(function (k) { return Store.get(k); })).then(function (vals) {
+    var got = [];
+    vals.forEach(function (r0) { if (r0) { try { var o = JSON.parse(r0); if (o && o.settings && o.settings.onboarded) got.push(o); } catch (e) { } } });
+    return got;
+  });
+}
 var Store = (function () {
   var mem = {}, lsOk = true;
   try { localStorage.setItem('__bzr_t', '1'); localStorage.removeItem('__bzr_t'); } catch (e) { lsOk = false; }
@@ -97,11 +107,14 @@ var Store = (function () {
 
   return {
     /* 是否有持久化能力（localStorage 或 IndexedDB 任一可用） */
-    ok: function () { return lsOk || !!window.indexedDB; },
+    ok: function () { return !!DT_STORE || lsOk || !!window.indexedDB; },
+    /* 是否桌面版（菜单、备份路径、打印等地方据此显示不同文案） */
+    desktop: function () { return !!DT_STORE; },
     /* 同步读：仅 localStorage + 内存，用于需要同步值的少量场景 */
     getSync: function (k) { var v = lsGet(k); return v != null ? v : (mem[k] || null); },
     /* 异步读：优先 IndexedDB（最新完整），其次 localStorage，最后内存 */
     get: function (k) {
+      if (DT_STORE && k === STORE_KEY) return DT_STORE.load();
       return idbGet(k).then(function (v) {
         if (v != null) return v;
         var l = lsGet(k); if (l != null) return l;
@@ -113,6 +126,12 @@ var Store = (function () {
     },
     /* 异步写：双写 localStorage + IndexedDB；IndexedDB 失败则清其旧值，避免读到过期数据；都失败才用内存并返回 false */
     set: function (k, v) {
+      if (DT_STORE && k === STORE_KEY) {
+        /* 桌面版：只写本机文件；每天第一份自动留档 */
+        return DT_STORE.save(v).then(function () {
+          return DT_STORE.backup().catch(function () { return ''; }).then(function () { return true; });
+        }).catch(function () { return false; });
+      }
       var lsDone = lsSet(k, v);
       return idbSet(k, v).then(function () {
         return true;
@@ -153,9 +172,7 @@ function load() {
       try { return migrate(JSON.parse(raw)); } catch (e) { return null; }
     }
     // 第一次打开 v2.0：把旧版班主任工作台（v1.1）和任课教师工作台的数据接过来；两个都用过就合并
-    return Promise.all(LEGACY_KEYS.map(function (k) { return Store.get(k); })).then(function (vals) {
-      var got = [];
-      vals.forEach(function (r0) { if (r0) { try { var o = JSON.parse(r0); if (o && o.settings && o.settings.onboarded) got.push(o); } catch (e) { } } });
+    return legacyLoad().then(function (got) {
       if (!got.length) return null;
       try {
         var vs = got.filter(looksV11)[0], rk = got.filter(function (o) { return !looksV11(o); })[0];
@@ -198,6 +215,130 @@ function defaultFull(stage, subject) {
 var CLASS_COLORS = ['#2f7ff0', '#e5483b', '#14b0a6', '#f2a71b', '#7a5af5', '#3ea35c', '#e2569a', '#8a6d3b'];
 function clsColor(c) { return CLASS_COLORS[(((c && c.color) || 0) % CLASS_COLORS.length + CLASS_COLORS.length) % CLASS_COLORS.length]; }
 function stuColor(st) { return ART.groupColor(ART.hash(st.id) % 6); }
+
+/* ---------- 桌椅排列（每个班单独设置） ---------- */
+var DESK_PER = [[1, '单人单列'], [2, '双人同桌'], [3, '三人一排']];
+var MAX_GROUPS = { 1: 12, 2: 6, 3: 4 };
+function normLayout(lo) {
+  lo = lo && typeof lo === 'object' ? lo : {};
+  var per = [1, 2, 3].indexOf(+lo.per) >= 0 ? +lo.per : 2;
+  var sd = lo.side && typeof lo.side === 'object' ? lo.side : {};
+  return { per: per, auto: lo.auto !== false, groups: clamp(+lo.groups || (per === 1 ? 8 : per === 3 ? 3 : 4), 1, MAX_GROUPS[per]), rows: clamp(+lo.rows || 6, 1, 12), order: lo.order === 'col' ? 'col' : 'row', side: { l: clamp(+sd.l || 0, 0, 2), r: clamp(+sd.r || 0, 0, 2) } };
+}
+
+function byNo(a, b) { return String(a.no || '').localeCompare(String(b.no || ''), 'zh', { numeric: true }) || a.name.localeCompare(b.name, 'zh'); }
+
+/* ---------- 从 v1.1（单个班主任班）迁移 ---------- */
+function looksV11(d) { return d && d.settings && Array.isArray(d.students) && !Array.isArray(d.classes); }
+function fromV11(o) {
+  var s = defaultState(), os = o.settings || {}, t = os.teacher || {};
+  var st = s.settings;
+  ['school', 'stage', 'grade', 'term', 'termStart', 'anim', 'lastBackup', 'maskSeq'].forEach(function (k) { if (os[k] !== undefined) st[k] = os[k]; });
+  st.teacher = { name: t.name || '老师', gender: t.gender === 'M' ? 'M' : 'F', subject: t.subject || '' };
+  if (os.countdown) st.countdown = { label: os.countdown.label || '期末考试', date: os.countdown.date || '' };
+  if (os.ai) st.ai = os.ai;
+  if (Array.isArray(os.reasons) && os.reasons.length) st.reasons = os.reasons;
+  if (Array.isArray(os.subjects) && os.subjects.length) st.subjects = os.subjects.filter(function (x) { return x && x.name; }).map(function (x) { return { name: x.name, full: +x.full > 0 ? +x.full : 100 }; });
+  else st.subjects = subjectsPreset(st.stage);
+  st.periods = periodsPreset(st.stage);
+  st.boardLeft = os.boardLeft || '';
+  st.hrNote = String(os.boardRight || '').split('\n').filter(function (l) { return l.trim() && !/^值日/.test(l.trim()); }).join('\n');
+  st.onboarded = true;
+  var cid = 'c' + Date.now().toString(36);
+  var lo = { per: [1, 2, 3].indexOf(+os.desk) >= 0 ? +os.desk : 2, auto: false, groups: +os.cols || +os.pairs || 4, rows: +os.rows || 6, order: os.seatOrder === 'col' ? 'col' : 'row', side: { l: +os.podL || 0, r: +os.podR || 0 } };
+  var seats = {}, stus = (o.students || []).filter(function (x) { return x && x.id && x.name; });
+  stus.forEach(function (x) {
+    var k = x.seat; if (!k) return;
+    var m = /^pod([LR])(\d)$/.exec(k);
+    seats[x.id] = m ? m[1] + (+m[2] - 1) : k;
+    delete x.seat; delete x.group;
+  });
+  stus.forEach(function (x) { if (!Array.isArray(x.tags)) x.tags = []; if (!Array.isArray(x.comments)) x.comments = []; if (!Array.isArray(x.parents)) x.parents = []; if (x.note === undefined) x.note = ''; });
+  s.classes = [{ id: cid, name: os.className || '我的班级', room: os.room || '', color: 1, students: stus, seats: seats, layout: normLayout(lo) }];
+  st.hr = cid; st.cur = cid;
+  var own = st.teacher.subject;
+  s.exams = (o.exams || []).filter(function (e) { return e && e.id; }).map(function (e) {
+    var subs = (e.subjects || []).filter(function (x) { return x && x.name; });
+    var mine = own ? subs.filter(function (x) { return x.name === own; })[0] : null;
+    var nx = { id: e.id, name: e.name || '考试', date: e.date || todayStr(), type: e.type || '其他', cids: [cid], own: !!mine, parts: [{ name: '成绩', full: mine ? (+mine.full || 100) : 100 }], scores: {}, subs: subs.filter(function (x) { return x !== mine; }).map(function (x) { return { name: x.name, full: +x.full > 0 ? +x.full : 100 }; }), ss: {} };
+    Object.keys(e.scores || {}).forEach(function (sid) {
+      var row = e.scores[sid] || {};
+      if (mine && row[mine.name] !== undefined) nx.scores[sid] = { '成绩': row[mine.name] };
+      nx.subs.forEach(function (sb) { if (row[sb.name] !== undefined) { if (!nx.ss[sid]) nx.ss[sid] = {}; nx.ss[sid][sb.name] = row[sb.name]; } });
+    });
+    return nx;
+  });
+  s.attendance = o.attendance && typeof o.attendance === 'object' ? o.attendance : {};
+  s.points = (o.points || []).filter(function (p) { return p && p.sid; }).map(function (p) { p.cid = cid; return p; });
+  s.records = Array.isArray(o.records) ? o.records : [];
+  s.todos = Array.isArray(o.todos) ? o.todos : [];
+  s.chats = Array.isArray(o.chats) ? o.chats : [];
+  s.demo = !!o.demo;
+  s.from = 'v1.1';
+  return s;
+}
+
+/* ---------- 两个旧版都用过：任课教师工作台的数据为底，把 v1.1 的班合并进来设为班主任班 ---------- */
+function mergeLegacy(base, v) {
+  if (v.demo && !base.demo) { base.from = 'rk'; return base; }
+  if (base.demo && !v.demo) return v;
+  if (base.demo && v.demo) { base.from = 'demo'; return base; }   // 两边都是示例数据：示例之间没有用户数据，取 base 即可
+  var vc = v.classes[0], st = base.settings, vs = v.settings, idm = {};
+  function nn(x) { return String(x || '').replace(/[\s（）()班]/g, ''); }
+  function re(sid) { return idm[sid] || sid; }
+  function remap(o) { var n = {}; Object.keys(o || {}).forEach(function (k) { n[re(k)] = o[k]; }); return n; }
+  var target = base.classes.filter(function (c) { return nn(c.name) === nn(vc.name); })[0];
+  if (target) {   // 同名的班，名单大半对得上才算同一个班
+    var names = {}; target.students.forEach(function (x) { names[x.name] = 1; });
+    var hit = vc.students.filter(function (x) { return names[x.name]; }).length;
+    if (!vc.students.length || hit / vc.students.length < 0.5) { vc.name = vc.name + '（班主任）'; target = null; }
+  }
+  if (target) {
+    // 每个学生只能对上一次：先按姓名 + 学号对，再按姓名；同名的按学号顺序一一配对，不会把两个人并成一个
+    var pool = target.students.slice().sort(byNo);
+    function take(x) {
+      var c1 = pool.filter(function (m) { return m.name === x.name && x.no && String(m.no) === String(x.no); });
+      var c = c1.length ? c1 : pool.filter(function (m) { return m.name === x.name; });
+      if (!c.length) return null;
+      pool.splice(pool.indexOf(c[0]), 1); return c[0];
+    }
+    vc.students.slice().sort(byNo).forEach(function (x) {
+      var m = take(x);
+      if (!m) { idm[x.id] = uid('stu'); x.id = idm[x.id]; target.students.push(x); return; }
+      idm[x.id] = m.id;
+      ['birthday', 'role', 'family', 'familyNote', 'study', 'personality', 'health', 'boarding', 'no', 'note'].forEach(function (k) { if (x[k] !== undefined && x[k] !== '' && (m[k] === undefined || m[k] === '')) m[k] = x[k]; });
+      if ((!m.parents || !m.parents.length) && (x.parents || []).length) m.parents = x.parents;
+      (x.tags || []).forEach(function (t) { if ((m.tags || (m.tags = [])).indexOf(t) < 0) m.tags.push(t); });
+      m.comments = (m.comments || []).concat(x.comments || []);
+    });
+  } else {
+    target = vc;
+    vc.students.forEach(function (x) { idm[x.id] = uid('stu'); x.id = idm[x.id]; });
+    vc.seats = remap(vc.seats);
+    var used = {}; base.classes.forEach(function (c) { used[(c.color || 0) % CLASS_COLORS.length] = 1; });
+    for (var ci = 0; ci < CLASS_COLORS.length; ci++) if (!used[ci]) { vc.color = ci; break; }
+    base.classes.unshift(vc);
+  }
+  var tid = target.id;
+  st.hr = tid; st.cur = tid;
+  st.subjects = vs.subjects; st.hrNote = vs.hrNote; st.boardLeft = vs.boardLeft;
+  Object.keys(v.attendance).forEach(function (d) { var day = base.attendance[d] || (base.attendance[d] = {}); Object.keys(v.attendance[d]).forEach(function (sid) { day[re(sid)] = v.attendance[d][sid]; }); });
+  v.records.forEach(function (r) { r.sid = re(r.sid); base.records.push(r); });
+  v.points.forEach(function (p) { p.sid = re(p.sid); p.cid = tid; base.points.push(p); });
+  base.todos = base.todos.concat(v.todos); base.chats = base.chats.concat(v.chats);
+  v.exams.forEach(function (e) {
+    var be = base.exams.filter(function (x) { return x.name === e.name && (x.cids.indexOf(tid) >= 0 || (x.date === e.date && x.parts.length === 1)); })[0];
+    if (!be) { e.id = uid('ex'); e.cids = [tid]; e.scores = remap(e.scores); e.ss = remap(e.ss); base.exams.push(e); return; }
+    if (be.cids.indexOf(tid) < 0) be.cids.push(tid);
+    be.subs = be.subs || []; be.ss = be.ss || {};
+    e.subs.forEach(function (sb) { if (!be.subs.some(function (q) { return q.name === sb.name; })) be.subs.push(sb); });
+    var ss = remap(e.ss); Object.keys(ss).forEach(function (sid) { var r = be.ss[sid] || (be.ss[sid] = {}); Object.keys(ss[sid]).forEach(function (k) { r[k] = ss[sid][k]; }); });
+    if (e.own && be.own !== false && be.parts.length === 1) { var sc = remap(e.scores); Object.keys(sc).forEach(function (sid) { if (!be.scores[sid]) { be.scores[sid] = {}; be.scores[sid][be.parts[0].name] = sc[sid]['成绩']; } }); }
+  });
+  base.from = 'merge';
+  return base;
+}
+
 
 /* ---------- 默认设置 ---------- */
 function defaultState() {
@@ -288,4 +429,4 @@ function subjectsPreset(stage) { return (SUBJECT_PRESETS[stage] || SUBJECT_PRESE
 function setS(v) { S = v; }
 function setIdx(v) { IDX = v; }
 
-export { $, $$, CACHE, CLASS_COLORS, CLASS_KINDS, DEFAULT_REASONS, EXAM_TYPES, HW_KINDS, HW_ORDER, HW_SHELF, HW_ST, IDX, LEGACY_KEYS, PART_PRESETS, PERIOD_PRESETS, S, SAVE_SIZE, SLOT_KINDS, STORE_KEY, STU_TAGS, Store, VERSION, WEEK, avg, clamp, clsColor, daysBetween, deepClone, defaultFull, defaultState, esc, fmtMD, fmtNum, fmtShort, fmtTime, load, migrate, pad2, parseDate, pct, periodsPreset, reindex, round1, save, saveTimer, setIdx, setS, SUBJECT_PRESETS, stuColor, subjectsPreset, sum, todayStr, uid };
+export { $, $$, CACHE, CLASS_COLORS, CLASS_KINDS, DEFAULT_REASONS, DESK_PER, EXAM_TYPES, HW_KINDS, HW_ORDER, HW_SHELF, HW_ST, IDX, LEGACY_KEYS, MAX_GROUPS, PART_PRESETS, PERIOD_PRESETS, S, SAVE_SIZE, SLOT_KINDS, STORE_KEY, STU_TAGS, SUBJECT_PRESETS, Store, VERSION, WEEK, avg, byNo, clamp, clsColor, daysBetween, deepClone, defaultFull, defaultState, esc, fmtMD, fmtNum, fmtShort, fmtTime, fromV11, load, looksV11, mergeLegacy, migrate, normLayout, pad2, parseDate, pct, periodsPreset, reindex, round1, save, saveTimer, setIdx, setS, stuColor, subjectsPreset, sum, todayStr, uid };

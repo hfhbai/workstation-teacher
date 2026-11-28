@@ -42,6 +42,16 @@ function run(cmd, argv, opts) {
 function capture(cmd, argv) {
   return execFileSync(cmd, argv, { cwd: ROOT, encoding: 'utf8' }).trim();
 }
+/*
+  沙箱/CI 里没有 git 凭据缓存，push 会卡在要用户名。
+  有 GH_TOKEN 时把它作为一次性 http header 传给 git，不写进 .git/config。
+*/
+function gitAuthArgs() {
+  const t = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+  if (!t) return [];
+  const b64 = Buffer.from('x-access-token:' + t).toString('base64');
+  return ['-c', 'http.extraHeader=AUTHORIZATION: basic ' + b64];
+}
 
 /* ---------- 1. 一致性检查 ---------- */
 log('检查版本一致性 ' + VERSION);
@@ -163,8 +173,8 @@ if (NO_PUSH) {
 
 /* ---------- 6. 推送 + 建 Release ---------- */
 log('推送到 GitHub');
-run('git', ['push', 'origin', 'main']);
-run('git', ['push', 'origin', TAG]);
+run('git', gitAuthArgs().concat(['push', 'origin', 'main']));
+run('git', gitAuthArgs().concat(['push', 'origin', TAG]));
 
 if (!process.env.GH_TOKEN && !process.env.GITHUB_TOKEN) {
   console.warn('\n⚠ 没有 GH_TOKEN 环境变量，无法自动建 Release。');

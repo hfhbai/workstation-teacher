@@ -40,6 +40,27 @@ const api = {
       .catch((e) => { done(); return { ok: false, status: 0, error: e && e.message ? e.message : String(e) }; });
   },
   aiAbort: (id) => ipcRenderer.invoke('ai:abort', id),
+
+  /* 检查更新 / 下载 / 覆盖旧版本（具体动作全在主进程，界面只拿状态） */
+  updates: {
+    state: () => ipcRenderer.invoke('update:state'),
+    check: () => ipcRenderer.invoke('update:check'),
+    download: () => ipcRenderer.invoke('update:download'),
+    apply: () => ipcRenderer.invoke('update:apply'),
+    openRelease: (page) => ipcRenderer.invoke('update:openRelease', page),
+    // 下载进度：主进程按 200ms 节流推过来
+    onProgress: (cb) => {
+      const l = (_e, m) => { try { cb(m); } catch (e) { } };
+      ipcRenderer.on('update:progress', l);
+      return () => { try { ipcRenderer.removeListener('update:progress', l); } catch (e) { } };
+    },
+    // 启动后静默检查发现新版本时的通知
+    onAvailable: (cb) => {
+      const l = (_e, m) => { try { cb(m); } catch (e) { } };
+      ipcRenderer.on('update:available', l);
+      return () => { try { ipcRenderer.removeListener('update:available', l); } catch (e) { } };
+    },
+  },
 };
 
 contextBridge.exposeInMainWorld('desktop', api);

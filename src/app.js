@@ -987,8 +987,8 @@ var UI = {
   }
 };
 
-function navItem(page, ico, label, cnt) {
-  return '<a href="#/' + page + '" data-act="go" data-page="' + page + '"><span class="ico">' + ico + '</span><span class="t">' + label + '</span>' + (cnt !== undefined ? '<span class="cnt">' + cnt + '</span>' : '') + '</a>';
+function navItem(page, ico, label, cnt, extra) {
+  return '<a href="#/' + page + '" data-act="go" data-page="' + page + '"' + (extra || '') + '><span class="ico">' + ico + '</span><span class="t">' + label + '</span>' + (cnt !== undefined ? '<span class="cnt">' + cnt + '</span>' : '') + '</a>';
 }
 function brandMark() {
   return '<svg class="brand-mark" viewBox="-24 -24 48 48" aria-hidden="true"><rect x="-24" y="-24" width="48" height="48" rx="13" fill="#171717"/>' +
@@ -5743,9 +5743,11 @@ function renderSetBody() {
       '<div class="dev-info"><b>开发者</b><div class="info-grid"><div class="k">全网渠道</div><div>@赛博老爸</div>' +
       '<div class="k">商用及合作开发</div><div class="dev-mail"><a href="mailto:' + DEV_MAIL + '">' + DEV_MAIL + '</a><button class="btn btn-xs btn-light" data-act="copy-txt" data-t="' + DEV_MAIL + '">复制</button></div></div></div>' +
       (window.desktop ? '<div id="aboutEnv" style="font-size:12.5px;color:var(--muted);margin-top:10px">运行环境：Windows 桌面版</div>' : '') +
-      '<div class="sign" style="padding:14px 0 0;font-size:11px">Developed by @赛博老爸</div></div>';
+      '<div class="sign" style="padding:14px 0 0;font-size:11px">Developed by @赛博老爸</div></div>' +
+      '<div class="panel set-sec" id="updPanel"><div class="panel-title">版本与更新</div><div class="panel-sub">更新会覆盖原来那个 exe 文件，桌面快捷方式不用重建。数据不受影响。</div><div id="updBox"></div></div>';
   }
   el.innerHTML = h;
+  if (SetP.sec === 'about') { UpdP.badge = false; renderUpdBox(); if (window.desktop && window.desktop.updates) refreshUpd(); }
 }
 UI.chg['set-stage'] = function (el) { S.settings.stage = el.value; save(); };
 UI.chg['set-hr'] = function (el) { setHr(el.value); if (!el.value && Cls.mode === 'att') Cls.mode = 'daily'; UI.refreshSide(); renderSetBody(); UI.toast(el.value ? clsById(el.value).name + ' 已设为班主任班' : '已取消班主任班，数据都保留'); };
@@ -5839,6 +5841,152 @@ if (window.desktop && window.desktop.storage && window.desktop.storage.info) {
 }
 UI.act['open-data-dir'] = function () { if (window.desktop) window.desktop.openDataDir(); };
 
+/* =========================================================
+   设置 · 关于 → 版本与更新：检查、下载、覆盖旧版本
+   真正的动作都在主进程；界面只负责展示状态和收集一次确认。
+   ========================================================= */
+var UpdP = { st: null, badge: false };
+
+function fmtSize(n) {
+  n = Number(n) || 0;
+  if (n >= 1073741824) return (n / 1073741824).toFixed(1) + ' GB';
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+  if (n >= 1024) return Math.round(n / 1024) + ' KB';
+  return n + ' B';
+}
+function updTime(ts) {
+  if (!ts) return '';
+  var d = new Date(ts), p = function (n) { return (n < 10 ? '0' : '') + n; };
+  return p(d.getHours()) + ':' + p(d.getMinutes());
+}
+function refreshUpd() {
+  if (!(window.desktop && window.desktop.updates)) return;
+  window.desktop.updates.state().then(function (s) { UpdP.st = s; renderUpdBox(); }).catch(function () { });
+}
+function updBtn(label, act, cls) {
+  return '<button class="btn ' + (cls || 'btn-dark') + '" data-act="' + act + '">' + label + '</button>';
+}
+
+function updBoxHTML() {
+  var s = UpdP.st;
+  if (!window.desktop || !window.desktop.updates) {
+    return '<div class="muted" style="font-size:13px;line-height:1.8">网页版不能自动替换程序文件。请到发布页下载新版，用它替换原来的 html 文件，数据会沿用。</div>' +
+      '<div style="margin-top:12px">' + updBtn('打开发布页', 'upd-release', 'btn-light') + '</div>';
+  }
+  if (!s) return '<div class="muted" style="font-size:13px">正在读取版本信息…</div>';
+
+  var info = s.info, pr = s.progress || null;
+  var h = '<div style="font-size:13.5px;margin-bottom:10px"><b>当前版本 v' + esc(s.current || VERSION) + '</b></div>';
+
+  if (!s.updatable) return h + '<div class="muted" style="font-size:13px;line-height:1.7">当前是开发模式运行，不能自动替换程序文件。打包成 exe 后才能用这个功能。</div>';
+
+  // 已下载并校验通过，等待替换
+  if (s.ready && s.ready.file) {
+    return h + '<div class="upd-found"><b>新版本 v' + esc(s.ready.version || (info && info.version) || '') + ' 已下载并通过校验</b>' +
+      '<div class="muted" style="margin-top:4px">文件大小 ' + fmtSize(s.ready.size) + '。点下面的按钮后程序会关闭，几秒后自动打开新版本。</div>' +
+      '<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">' + updBtn('立即更新并重启', 'upd-apply') + updBtn('打开发布页', 'upd-release', 'btn-light') + '</div></div>';
+  }
+
+  // 正在下载
+  if (s.downloading || (pr && pr.phase === 'download')) {
+    var pct = (pr && pr.percent) || 0;
+    var line = pr ? (fmtSize(pr.received) + (pr.total ? ' / ' + fmtSize(pr.total) : '') + (pr.bytesPerSec ? ' · ' + fmtSize(pr.bytesPerSec) + '/s' : '')) : '';
+    return h + '<div class="upd-found"><b>正在下载 v' + esc(info ? info.version : '') + '…</b>' +
+      '<div class="upd-bar"><i style="width:' + pct + '%"></i></div>' +
+      '<div class="muted" style="font-size:12.5px;margin-top:6px">' + pct + '%' + (line ? ' · ' + esc(line) : '') + '</div></div>';
+  }
+
+  // 校验中
+  if (pr && pr.phase === 'verify') {
+    return h + '<div class="upd-found"><b>正在校验文件完整性…</b><div class="muted" style="margin-top:6px">对不上就丢弃这次下载，不会动你现在的程序。</div></div>';
+  }
+
+  // 有新版本
+  if (info && info.newer) {
+    // 发布说明是 Markdown 写的，这里只当纯文本显示：去掉标题井号和加粗星号，最多八行
+    var notes = String(info.notes || '').split('\n')
+      .map(function (l) { return l.replace(/^\s*#{1,6}\s*/, '').replace(/\*\*/g, '').trim(); })
+      .filter(Boolean).slice(0, 8).join('\n');
+    return h + '<div class="upd-found"><b>发现新版本 v' + esc(info.version) + '</b>' +
+      '<span class="muted">（' + (info.source === 'github' ? 'GitHub' : '加速源') + (info.size ? ' · ' + fmtSize(info.size) : '') + '）</span>' +
+      (notes ? '<pre class="upd-notes">' + esc(notes) + '</pre>' : '') +
+      '<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">' + updBtn('下载并安装', 'upd-download') + updBtn('打开发布页', 'upd-release', 'btn-light') + '</div></div>';
+  }
+
+  if (s.error) {
+    return h + '<div class="dn" style="font-size:13px;line-height:1.7;white-space:pre-line">' + esc(s.error) + '</div>' +
+      '<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">' + updBtn('重试', 'upd-check') + updBtn('打开发布页', 'upd-release', 'btn-light') + '</div>';
+  }
+  if (s.checking) return h + '<div class="muted" style="font-size:13px">正在检查更新…（连不上会自动换加速源）</div>';
+  if (s.checked) {
+    return h + '<div class="up" style="font-size:13.5px">' + ICON.check.replace('<svg', '<svg style="display:inline;vertical-align:-3px;width:15px;height:15px"') + ' 已是最新版本</div>' +
+      '<div class="muted" style="font-size:12.5px;margin-top:6px">上次检查 ' + updTime(s.lastCheck) + '</div>' +
+      '<div style="margin-top:12px">' + updBtn('再检查一次', 'upd-check', 'btn-light') + '</div>';
+  }
+  return h + '<div class="muted" style="font-size:13px">点下面的按钮，查一下有没有新版本。</div>' +
+    '<div style="margin-top:12px">' + updBtn('检查更新', 'upd-check') + '</div>';
+}
+
+function renderUpdBox() {
+  var el = document.getElementById('updBox');
+  if (el) el.innerHTML = updBoxHTML();
+}
+
+UI.act['upd-check'] = function () {
+  if (!(window.desktop && window.desktop.updates)) return;
+  UpdP.st = Object.assign({}, UpdP.st || {}, { checking: true, error: '' });
+  renderUpdBox();
+  window.desktop.updates.check().then(function (s) { UpdP.st = s; renderUpdBox(); }).catch(function (e) {
+    UpdP.st = Object.assign({}, UpdP.st || {}, { checking: false, error: '检查更新失败：' + (e && e.message) });
+    renderUpdBox();
+  });
+};
+
+UI.act['upd-download'] = function () {
+  if (!(window.desktop && window.desktop.updates)) return;
+  UpdP.st = Object.assign({}, UpdP.st || {}, { downloading: true, error: '', progress: { phase: 'download', percent: 0, received: 0, total: 0 } });
+  renderUpdBox();
+  window.desktop.updates.download().then(function (r) {
+    if (!r.ok) { UI.toast(r.error || '下载失败'); }
+    refreshUpd();
+  }).catch(function (e) { UI.toast('下载失败：' + (e && e.message)); refreshUpd(); });
+};
+
+UI.act['upd-apply'] = function () {
+  if (!(window.desktop && window.desktop.updates)) return;
+  var ver = (UpdP.st && UpdP.st.info && UpdP.st.info.version) || (UpdP.st && UpdP.st.ready && UpdP.st.ready.version) || '';
+  UI.confirm('更新到 v' + esc(ver), '程序会关闭，几秒后自动打开新版本；同目录下正在运行的旧版本窗口也会被关闭。<br>你的数据已经保存，更新不影响数据。', '开始更新', function () {
+    save(true);   // 先把数据落盘，再让主进程动手
+    setTimeout(function () {
+      window.desktop.updates.apply().then(function (r) {
+        if (r && !r.ok) { UI.toast(r.error || '更新没有开始'); refreshUpd(); }
+        // 成功时主进程会在 600ms 后退出，界面不用做别的
+      }).catch(function (e) { UI.toast('更新没开始：' + (e && e.message)); });
+    }, 500);
+  });
+};
+
+UI.act['upd-release'] = function () {
+  var page = (UpdP.st && (UpdP.st.releasePage || (UpdP.st.info && UpdP.st.info.page))) || '';
+  if (window.desktop && window.desktop.updates) window.desktop.updates.openRelease(page);
+  else if (page) window.open(page, '_blank');
+};
+
+/* 进度与「发现新版本」通知：注册一次，收到就刷新这一块 */
+if (window.desktop && window.desktop.updates) {
+  window.desktop.updates.onProgress(function (m) {
+    UpdP.st = UpdP.st || {};
+    UpdP.st.progress = m;
+    UpdP.st.downloading = m.phase === 'download';
+    renderUpdBox();
+  });
+  window.desktop.updates.onAvailable(function () {
+    UpdP.badge = true;
+    var a = document.querySelector('.nav a[data-page="settings"]');
+    if (a) a.setAttribute('data-upd', '1');
+  });
+}
+
 UI.act['backup'] = function () {
   S.settings.lastBackup = Date.now(); save(true);
   var d = new Date();
@@ -5894,7 +6042,7 @@ function showWelcome() {
     '<div id="wBlank" class="' + (Welcome.mode === 'blank' ? '' : 'hide') + '" style="max-width:440px;margin:-12px auto 22px;text-align:left"><div class="field"><label>我教的班级</label><input class="inp" id="wClass" placeholder="多个班用顿号隔开，如：初二（3）班、初二（5）班"><label class="chk" style="margin-top:8px"><input type="checkbox" id="wHr" checked> 第一个班是我当班主任的班</label></div><div class="row2"><div class="field"><label>学段</label><select class="sel" id="wStage"><option>小学</option><option selected>初中</option><option>高中</option></select></div><div class="field"><label>课桌</label><div class="seg light" id="wPer">' + DESK_PER.map(function (d) { return '<button type="button" class="' + (Welcome.per === d[0] ? 'on' : '') + '" data-act="w-per" data-v="' + d[0] + '">' + d[1] + '</button>'; }).join('') + '</div></div></div></div>' +
     '<button class="btn btn-dark w-go" data-act="w-go">开启工作台</button>' +
     '<div class="w-restore">升级了新版本、换了电脑？<label>' + ICON.up + '从备份恢复<input type="file" accept=".json" hidden data-chg="restore"></label>，选之前导出的备份文件，数据就都回来了</div>' +
-    '<div class="muted" style="font-size:12px;margin-top:16px">' + ICON.lock.replace('width="14" height="14"', 'width="12" height="12" style="display:inline;vertical-align:-1px"') + ' 所有数据只保存在这台电脑的浏览器里</div><div class="sign" style="padding-top:28px">Developed by @赛博老爸</div></div>';
+    '<div class="muted" style="font-size:12px;margin-top:16px">' + ICON.lock.replace('width="14" height="14"', 'width="12" height="12" style="display:inline;vertical-align:-1px"') + (window.desktop ? ' 所有数据只保存在这台电脑上，不会上传' : ' 所有数据只保存在这台电脑的浏览器里') + '</div><div class="sign" style="padding-top:28px">Developed by @赛博老爸</div></div>';
   document.body.appendChild(el);
 }
 UI.act['w-g'] = function (el) {
@@ -5961,5 +6109,11 @@ if (window.__WT_SMOKE_READY) {
     setDuty: function (cid) { Duty.cid = cid; },
     tpls: function () { return TPLS.filter(function (t) { return t.cat !== 'hidden'; }).length; },
     cats: function () { return TPL_CATS.map(function (c) { return c[1]; }); },
+    upd: {
+      state: function () { return UpdP.st; },
+      boxText: function () { var e = document.getElementById('updBox'); return e ? e.innerText : ''; },
+      hasPanel: function () { return !!document.getElementById('updPanel'); },
+      hasBadge: function () { var a = document.querySelector('.nav a[data-page="settings"]'); return !!(a && a.getAttribute('data-upd')); },
+    },
   };
 }

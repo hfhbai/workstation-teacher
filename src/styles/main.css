@@ -898,3 +898,11 @@ small.dupno { display: inline-block; margin-left: 4px; padding: 0 5px; height: 1
 .brand-name { white-space: nowrap; }
 @media (max-width: 1440px) { .brand { padding-left: 4px; padding-right: 0; gap: 8px; } .brand-name { font-size: 15px; letter-spacing: 0; } }
 
+
+/* ---------- 设置 · 关于 · 版本与更新 ---------- */
+.upd-found { padding: 12px 14px; background: var(--fill); border-radius: 12px; font-size: 13.5px; line-height: 1.7; }
+.upd-bar { height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; margin: 10px 0 4px; }
+.upd-bar > i { display: block; height: 100%; background: var(--green); border-radius: 99px; transition: width .25s ease; }
+.upd-notes { margin: 10px 0 0; font: inherit; font-size: 12.5px; color: var(--ink2); white-space: pre-wrap; max-height: 148px; overflow: auto; }
+/* 静默查到新版本时，侧边栏「设置」上点一个小红点，不弹窗 */
+.nav a[data-upd] .t::after { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--red); margin-left: 6px; vertical-align: 2px; }

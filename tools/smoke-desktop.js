@@ -17,6 +17,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
+const crypto = require('crypto');
 const electron = require('electron');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -72,14 +73,51 @@ function startFakeAI() {
   });
 }
 
+/*
+  本地假「GitHub 发布」服务：让更新链路能在不联网的情况下完整走一遍。
+  /api/ok 正常新版本；/api/badhash 哈希对不上；/file 二进制；其余 500。
+*/
+const UPD_BODY = Buffer.from('MZ smoke fake portable exe payload');
+const UPD_HASH = crypto.createHash('sha256').update(UPD_BODY).digest('hex');
+function startFakeUpdate() {
+  return new Promise((resolve) => {
+    const srv = http.createServer((req, res) => {
+      const base = 'http://127.0.0.1:' + srv.address().port;
+      const url = String(req.url || '').split('?')[0];
+      const payload = (hash) => JSON.stringify({
+        tag_name: 'v9.9.9',
+        body: '## v9.9.9\n- 测试用的新版本\n- 修复若干问题',
+        html_url: 'https://example.com/releases/tag/v9.9.9',
+        published_at: '2026-11-28T00:00:00Z',
+        assets: [{
+          name: 'WorkstationTeacher-v9.9.9-portable.exe',
+          size: UPD_BODY.length,
+          browser_download_url: base + '/file',
+          digest: 'sha256:' + hash,
+        }],
+      });
+      if (url === '/api/ok') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(payload(UPD_HASH)); return; }
+      if (url === '/api/badhash') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(payload('0'.repeat(64))); return; }
+      if (url === '/file') {
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': UPD_BODY.length });
+        res.end(UPD_BODY);
+        return;
+      }
+      res.writeHead(500);
+      res.end('boom');
+    });
+    srv.listen(0, '127.0.0.1', () => resolve({ srv, port: srv.address().port }));
+  });
+}
+
 /* 启动一次 Electron，等界面回报结果后退出 */
-function launch(payload, { expectSingleInstanceFail = false } = {}) {
+function launch(payload, { expectSingleInstanceFail = false, env: extraEnv = {} } = {}) {
   return new Promise((resolve) => {
     const env = Object.assign({}, process.env, {
       WT_SMOKE: '1',
       WT_TESTS: JSON.stringify(payload),
       WT_HOME: TMP_HOME,
-    });
+    }, extraEnv);
     const args = [MAIN, '--no-sandbox', '--disable-gpu'];
     let cmd = electron, cmdArgs = args;
     if (!isWin && !isMac) { cmd = 'xvfb-run'; cmdArgs = ['-a', '--server-args=-screen 0 1440x900x24', electron].concat(args); }
@@ -102,6 +140,8 @@ function launch(payload, { expectSingleInstanceFail = false } = {}) {
   console.log('桌面版冒烟测试 · 临时数据目录 ' + TMP_HOME);
   const fake = await startFakeAI();
   const base = 'http://127.0.0.1:' + fake.port + '/v1';
+  const upd = await startFakeUpdate();
+  const updBase = 'http://127.0.0.1:' + upd.port;
 
   /* ---------- 第一次启动：欢迎页 → 进工作台 ---------- */
   console.log('\n[1] 首次启动');
@@ -116,9 +156,13 @@ function launch(payload, { expectSingleInstanceFail = false } = {}) {
       { act: 'ai-bad-key', url: base + '/chat/completions' },
       { act: 'pages' },
       { act: 'settings-data' },
+      { act: 'update-panel' },
+      { act: 'update-check' },
+      { act: 'update-download' },
+      { act: 'update-apply-blocked' },
       { act: 'wait-save' },
     ],
-  });
+  }, { env: { WT_UPDATE_API: updBase + '/api/ok' } });
   check('Electron 正常启动并回报结果', !!first.result, first.result ? '' : 'stderr: ' + first.err.slice(-300));
   const r1 = first.result || { steps: {}, errors: [] };
   const s1 = r1.steps || {};
@@ -133,6 +177,10 @@ function launch(payload, { expectSingleInstanceFail = false } = {}) {
   check('API Key 错误时给出可读提示', s1['ai-bad-key'] && /API Key/.test(s1['ai-bad-key'].error || ''), s1['ai-bad-key'] && s1['ai-bad-key'].error);
   check('九个页面全部渲染', s1['pages'] && s1['pages'].ok && s1['pages'].report.length === 9, s1['pages'] && JSON.stringify(s1['pages'].report));
   check('设置页显示数据目录与「打开数据文件夹」', s1['settings-data'] && s1['settings-data'].hasOpenDir, s1['settings-data'] && s1['settings-data'].text.replace(/\n/g, ' ').slice(0, 120));
+  check('设置 → 关于 有「版本与更新」区块', s1['update-panel'] && s1['update-panel'].hasPanel, s1['update-panel'] && s1['update-panel'].text.replace(/\n/g, ' ').slice(0, 100));
+  check('检查更新：查到 v9.9.9 并提示可更新', !!(s1['update-check'] && s1['update-check'].st && s1['update-check'].st.info && s1['update-check'].st.info.version === '9.9.9' && s1['update-check'].st.info.newer === true), s1['update-check'] && JSON.stringify(s1['update-check'].st && s1['update-check'].st.info && { v: s1['update-check'].st.info.version, newer: s1['update-check'].st.info.newer }));
+  check('下载新版本并通过 SHA-256 校验', !!(s1['update-download'] && s1['update-download'].st && s1['update-download'].st.ready && s1['update-download'].st.ready.size > 0), s1['update-download'] && JSON.stringify({ err: s1['update-download'].st && s1['update-download'].st.error, ready: s1['update-download'].st && s1['update-download'].st.ready, prog: s1['update-download'].st && s1['update-download'].st.progress, text: String(s1['update-download'].text || '').replace(/\n/g, ' ').slice(0, 160) }));
+  check('冒烟环境拒绝真实替换（不会覆盖程序文件）', !!(s1['update-apply-blocked'] && s1['update-apply-blocked'].ok === false && /冒烟/.test(s1['update-apply-blocked'].error || '')), s1['update-apply-blocked'] && s1['update-apply-blocked'].error);
   check('全程无渲染进程脚本错误', (r1.errors || []).length === 0, (r1.errors || []).join(' | '));
 
   /* ---------- 第二次启动：数据还在 ---------- */
@@ -144,12 +192,32 @@ function launch(payload, { expectSingleInstanceFail = false } = {}) {
   check('AI 模板页可用（分类 7 个、模板按钮渲染）', s2['ai-template'] && s2['ai-template'].modal && s2['ai-template'].tpls >= 8, s2['ai-template'] && JSON.stringify(s2['ai-template']));
   check('第二次启动也无脚本错误', ((second.result && second.result.errors) || []).length === 0, ((second.result && second.result.errors) || []).join(' | '));
 
+  /* ---------- 两个源都不通 ---------- */
+  console.log('\n[3] 检查更新失败（两个源都不通）');
+  const bad = await launch(
+    { steps: [{ act: 'update-panel' }, { act: 'update-check' }] },
+    { env: { WT_UPDATE_API: updBase + '/api/dead', WT_UPDATE_CDN: updBase + '/cdn/dead' } },
+  );
+  const s3 = (bad.result && bad.result.steps) || {};
+  check('两个源都不通时给出中文原因，而不是静默失败', !!(s3['update-check'] && /连不上更新服务器/.test(s3['update-check'].st && s3['update-check'].st.error || '')), s3['update-check'] && (s3['update-check'].st && s3['update-check'].st.error));
+  check('失败后界面提供「重试」与「打开发布页」', !!(s3['update-check'] && /重试/.test(s3['update-check'].text || '')), s3['update-check'] && String(s3['update-check'].text).replace(/\n/g, ' ').slice(0, 120));
+
+  /* ---------- 哈希对不上 ---------- */
+  console.log('\n[4] 下载后哈希对不上会被丢弃');
+  const badHash = await launch(
+    { steps: [{ act: 'update-panel' }, { act: 'update-check' }, { act: 'update-download' }] },
+    { env: { WT_UPDATE_API: updBase + '/api/badhash' } },
+  );
+  const s4 = (badHash.result && badHash.result.steps) || {};
+  check('哈希不一致时拒绝安装并提示，程序文件没有被改动', !!(s4['update-download'] && s4['update-download'].st && /校验/.test(s4['update-download'].st.error || '') && !s4['update-download'].st.ready), s4['update-download'] && JSON.stringify({ err: s4['update-download'].st && s4['update-download'].st.error, ready: s4['update-download'].st && s4['update-download'].st.ready }));
+
   /* ---------- 单实例锁 ---------- */
-  console.log('\n[3] 单实例锁');
+  console.log('\n[5] 单实例锁');
   const lockCheck = spawnSync(process.execPath, ['-e', '1'], { encoding: 'utf8' });
   check('（说明）单实例由 app.requestSingleInstanceLock 保证，见 main.js', lockCheck.status === 0);
 
   fake.srv.close();
+  upd.srv.close();
   const failed = results.filter((r) => !r.ok);
   console.log('\n结果：' + (results.length - failed.length) + '/' + results.length + ' 通过');
   if (failed.length) console.log('失败项：\n' + failed.map((f) => '  - ' + f.name + ' ' + f.detail).join('\n'));

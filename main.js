@@ -15,6 +15,7 @@ const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
 const { pathToFileURL } = require('url');
+const updater = require('./updater.js');
 
 /* ---------- 路径与数据目录：固定英文目录，避免中文 productName 带来的兼容问题 ---------- */
 const DIST = path.join(__dirname, 'dist');
@@ -24,39 +25,135 @@ if (process.env.WT_HOME) app.setPath('appData', path.join(process.env.WT_HOME, '
 const DATA_DIR = path.join(app.getPath('appData'), 'WorkstationTeacher');
 const STORE_FILE = path.join(DATA_DIR, 'workspace.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+// 更新相关的文件：日志给用户反馈时直接发，下载缓存放本地应用数据，不混进工作台数据目录
+const LOG_DIR = path.join(DATA_DIR, 'logs');
+const UPDATE_DIR = path.join(process.env.LOCALAPPDATA || app.getPath('temp'), 'WorkstationTeacher', 'updates');
+const LOCK_FILE = path.join(DATA_DIR, 'instance.lock');
 const APP_SCHEME = 'app';
 const aborters = new Map();
+/*
+  版本号直接读 package.json。
+  不用 app.getVersion()：在 `electron main.js` 这种开发/测试启动方式下，它返回的是
+  Electron 自己的版本（例如 45.4.1），会让「有没有新版本」的判断全错。
+*/
+const APP_VERSION = (() => {
+  try {
+    const v = String(require('./package.json').version || '').trim();
+    if (/^\d+\.\d+\.\d+/.test(v)) return v;
+  } catch (e) { }
+  return app.getVersion();
+})();
 
-// 单实例：第二次打开时把已有窗口拉到前台，而不是再开一份（两份同时写数据会互相覆盖）
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
+/*
+  真正的程序文件在哪：
+  - 便携版由 electron-builder 的 portable 启动器设置了 PORTABLE_EXECUTABLE_FILE，
+    指向用户双击的那个 exe（此时 process.execPath 是解压到临时目录里的副本，不能覆盖）；
+  - 其它形态（解压版 / 安装版）用自己的 execPath；
+  - 开发模式（electron .）下 execPath 是 electron.exe，覆盖它就是毁环境，必须禁止。
+*/
+function resolveExe() {
+  const p = process.env.PORTABLE_EXECUTABLE_FILE;
+  if (p && fs.existsSync(p)) return { file: path.resolve(p), portable: true, updatable: true };
+  return { file: process.execPath, portable: false, updatable: !!app.isPackaged };
+}
+const EXE = resolveExe();
+
+/* ---------- 单实例：第二次打开时把已有窗口拉到前台 ---------- */
+const gotLock = app.requestSingleInstanceLock();
+if (gotLock) {
   app.on('second-instance', () => {
     const win = BrowserWindow.getAllWindows()[0];
     if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
   });
   boot();
+} else {
+  // 抢不到锁：可能是同一个程序的旧版本在跑（更新完启动新版时最常见）。
+  // 新版本应当接管：提示后关掉旧进程，自己起来。
+  app.whenReady().then(takeoverFromOldVersion).catch(() => app.quit());
 }
 
+// 协议必须在 ready 之前声明，接管路径也要用，所以放在顶层
+protocol.registerSchemesAsPrivileged([
+  { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+]);
+app.setAppUserModelId('cn.cyberdad.workstation-teacher');
+
 function boot() {
-  // 自定义协议要在 ready 之前声明为「标准 + 安全」，fetch、流式读取等能力才和 https 一致
-  protocol.registerSchemesAsPrivileged([
-    { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
-  ]);
-  app.setAppUserModelId('cn.cyberdad.workstation-teacher');
-  app.whenReady().then(() => {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    if (!fs.existsSync(INDEX)) {
-      dialog.showErrorBox('界面文件缺失', '程序目录下找不到 dist/index.html：\n' + INDEX + '\n\n请重新解压或重新下载完整的程序。');
-      app.quit();
-      return;
-    }
-    registerProtocol();
-    registerIpc();
-    createWindow();
-    app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  app.whenReady().then(startUI).catch((e) => {
+    dialog.showErrorBox('启动失败', '程序启动时出错：\n' + (e && e.message ? e.message : e));
+    app.quit();
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+}
+
+function startUI() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (!fs.existsSync(INDEX)) {
+    dialog.showErrorBox('界面文件缺失', '程序目录下找不到 dist/index.html：\n' + INDEX + '\n\n请重新解压或重新下载完整的程序。');
+    app.quit();
+    return;
+  }
+  writeInstanceLock();
+  registerProtocol();
+  registerIpc();
+  createWindow();
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+}
+
+/* ---------- 实例信息：给「新版接管旧版」用 ---------- */
+function writeInstanceLock() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(LOCK_FILE, JSON.stringify({
+      pid: process.pid, version: APP_VERSION, exe: EXE.file, at: Date.now(),
+    }), 'utf8');
+  } catch (e) { }
+}
+
+function readInstanceLock() {
+  try {
+    const d = JSON.parse(fs.readFileSync(LOCK_FILE, 'utf8'));
+    return d && typeof d === 'object' ? d : null;
+  } catch (e) { return null; }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/*
+  新版启动时发现旧版本占着锁：问一句，确认后结束旧进程并把界面正常打开。
+  结束不了就退出，绝不留下两个实例同时写数据。
+*/
+async function takeoverFromOldVersion() {
+  const info = readInstanceLock();
+  const oldPid = info ? Number(info.pid) : 0;
+  const alive = oldPid && oldPid !== process.pid && updater.processAlive(oldPid);
+  const older = info && updater.isNewer(APP_VERSION, info.version || '0');
+
+  if (!alive || !older) { app.quit(); return; }
+
+  const choice = dialog.showMessageBoxSync({
+    type: 'question',
+    buttons: ['关闭旧版本并继续', '退出'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+    title: '检测到旧版本正在运行',
+    message: '旧版本 v' + (info.version || '?') + ' 还开着',
+    detail: '要用 v' + APP_VERSION + ' 打开，需要先关闭旧版本。\n你的数据已经保存在本机，不会丢失。',
+  });
+  if (choice !== 0) { app.quit(); return; }
+
+  await updater.killPid(oldPid);
+  for (let i = 0; i < 24; i++) {
+    if (!updater.processAlive(oldPid)) break;
+    await sleep(150);
+  }
+  if (updater.processAlive(oldPid)) {
+    dialog.showErrorBox('旧版本没有退出', '旧版本窗口还在运行，可能是被系统保护或你没有权限。\n请手动关闭旧版本窗口，再重新打开本程序。');
+    app.quit();
+    return;
+  }
+  startUI();
 }
 
 /* ---------- app:// 协议：只把 dist 目录暴露给渲染进程 ---------- */
@@ -103,6 +200,8 @@ function createWindow() {
   mainWin.once('ready-to-show', () => {
     mainWin.show();
     if (process.env.WT_SMOKE) console.log('SMOKE_READY window shown');
+    // 启动后静默查一次更新：查到只在「设置 → 关于」显示一行，不弹窗、不打断
+    if (!process.env.WT_SMOKE) setTimeout(() => { runCheck().catch(() => { }); }, 8000);
   });
 
   // 只允许自己的页面留在窗口内；外链（AI 服务商官网等）交给系统浏览器
@@ -266,6 +365,209 @@ function registerIpc() {
     }
   });
   ipcMain.handle('ai:abort', (_e, id) => { const f = aborters.get(String(id)); if (f) f(); return true; });
+
+  /* ---------- 检查更新 / 下载 / 覆盖旧版本 ---------- */
+  ipcMain.handle('update:state', () => updateState());
+  ipcMain.handle('update:check', async () => runCheck());
+  ipcMain.handle('update:download', (event) => downloadUpdate(event.sender));
+  ipcMain.handle('update:apply', () => applyUpdate());
+  ipcMain.handle('update:openRelease', async (_e, page) => {
+    const url = /^https?:\/\//i.test(String(page || '')) ? String(page) : updater.RELEASE_PAGE;
+    await shell.openExternal(url);
+    return true;
+  });
+}
+
+/* ---------- 更新状态机 ---------- */
+const UPD = {
+  info: null,          // 服务端给的最新版本信息
+  error: '',           // 给用户看的错误
+  checked: false,
+  checking: false,
+  lastCheck: 0,
+  file: '',            // 已下载并校验通过的新 exe
+  fileSize: 0,
+  fileVersion: '',
+  downloading: false,
+  progress: null,
+  applied: false,
+};
+
+let UPD_WRITABLE = null;
+function updWritable() {
+  if (UPD_WRITABLE === null) {
+    try { UPD_WRITABLE = updater.probeWritable(path.dirname(EXE.file)); } catch (e) { UPD_WRITABLE = false; }
+  }
+  return UPD_WRITABLE;
+}
+
+const DEV_MSG = '当前是用源码方式运行的开发模式，不能自动替换程序文件。打包成 exe 后才能用这个功能。';
+// 冒烟测试里放开到「可下载」，但真正的替换在 applyUpdate 里被拦死
+function canSelfUpdate() { return EXE.updatable || !!process.env.WT_SMOKE; }
+
+function updateState() {
+  return {
+    current: APP_VERSION,
+    exe: EXE.file,
+    portable: EXE.portable,
+    updatable: canSelfUpdate(),
+    writable: updWritable(),
+    checked: UPD.checked,
+    checking: UPD.checking,
+    lastCheck: UPD.lastCheck,
+    error: UPD.error,
+    info: UPD.info,
+    ready: UPD.file ? { file: UPD.file, size: UPD.fileSize, version: UPD.fileVersion } : null,
+    downloading: UPD.downloading,
+    progress: UPD.progress,
+    applied: UPD.applied,
+    logDir: LOG_DIR,
+    releasePage: updater.RELEASE_PAGE,
+  };
+}
+
+async function runCheck() {
+  if (UPD.checking) return updateState();
+  UPD.checking = true;
+  UPD.error = '';
+  try {
+    const r = await updater.checkLatest(APP_VERSION, {
+      timeoutMs: 8000,
+      apiUrl: process.env.WT_UPDATE_API || '',
+      cdnUrl: process.env.WT_UPDATE_CDN || '',
+    });
+    UPD.checked = true;
+    UPD.lastCheck = Date.now();
+    if (r.ok) {
+      UPD.info = {
+        version: r.info.version,
+        notes: r.info.notes,
+        size: r.info.size,
+        page: r.info.page,
+        source: r.info.source,
+        newer: r.info.newer,
+        asset: r.info.asset,
+        url: r.info.url,
+        sha256: r.info.sha256,
+        mirrors: r.info.mirrors || [],
+        published: r.info.published,
+      };
+      UPD.error = '';
+      if (r.info.newer && mainWin && !mainWin.isDestroyed()) {
+        mainWin.webContents.send('update:available', UPD.info);
+      }
+    } else {
+      UPD.info = null;
+      UPD.error = r.error;
+    }
+  } catch (e) {
+    UPD.checked = true;
+    UPD.lastCheck = Date.now();
+    UPD.error = '检查更新失败：' + (e && e.message ? e.message : e);
+  } finally {
+    UPD.checking = false;
+  }
+  return updateState();
+}
+
+async function downloadUpdate(wc) {
+  if (!canSelfUpdate()) return { ok: false, error: DEV_MSG };
+  if (UPD.downloading) return { ok: false, error: '正在下载，请等它下完' };
+  const info = UPD.info;
+  if (!info) return { ok: false, error: '还没查到新版本，先点「检查更新」' };
+  if (!info.newer) return { ok: false, error: '当前已经是最新版本' };
+
+  const send = (m) => { try { if (wc && !wc.isDestroyed()) wc.send('update:progress', m); } catch (e) { } };
+  UPD.downloading = true;
+  UPD.error = '';
+  UPD.progress = { phase: 'download', received: 0, total: info.size || 0, percent: 0 };
+
+  const fileName = /\.exe$/i.test(String(info.asset || '')) ? info.asset : ('WorkstationTeacher-v' + info.version + '-portable.exe');
+  const dest = path.join(UPDATE_DIR, fileName);
+  const urls = [info.url].concat(info.mirrors || []).filter((u) => /^https?:\/\//i.test(String(u)));
+  let lastErr = null;
+
+  try {
+    for (let i = 0; i < urls.length; i++) {
+      try {
+        send({ phase: 'download', percent: 0, received: 0, total: info.size || 0, mirror: i });
+        await updater.downloadTo(urls[i], dest, {
+          timeoutMs: 30000,
+          onProgress: (p) => { UPD.progress = Object.assign({ phase: 'download' }, p); send(UPD.progress); },
+        });
+        lastErr = null;
+        break;
+      } catch (e) {
+        lastErr = e;
+        if (i < urls.length - 1) send({ phase: 'download', percent: 0, received: 0, total: info.size || 0, mirror: i + 1 });
+      }
+    }
+    if (lastErr) throw lastErr;
+
+    send({ phase: 'verify', percent: 100 });
+    const st = await fsp.stat(dest);
+    if (info.size && st.size !== info.size) {
+      throw new Error('下载的文件不完整（' + st.size + ' 字节，应为 ' + info.size + ' 字节）');
+    }
+    if (info.sha256) {
+      const got = await updater.sha256File(dest);
+      if (got !== info.sha256) {
+        throw new Error('文件校验没通过（SHA-256 不一致），已丢弃这次下载，你的程序没有被改动');
+      }
+    }
+    UPD.file = dest;
+    UPD.fileSize = st.size;
+    UPD.fileVersion = info.version;
+    UPD.progress = { phase: 'done', percent: 100, received: st.size, total: st.size };
+    send(UPD.progress);
+    return { ok: true, file: dest, size: st.size, version: info.version, verified: !!info.sha256 };
+  } catch (e) {
+    UPD.file = '';
+    UPD.fileSize = 0;
+    UPD.fileVersion = '';
+    try { await fsp.unlink(dest); } catch (x) { }
+    const msg = '下载失败：' + ((e && e.message) || e) + '。可以打开发布页手动下载新版。';
+    UPD.error = msg;
+    UPD.progress = { phase: 'error', percent: 0 };
+    send(UPD.progress);
+    return { ok: false, error: msg };
+  } finally {
+    UPD.downloading = false;
+  }
+}
+
+/*
+  覆盖旧版本：
+  - 先列出同目录其它旧版本实例（调用前界面已提示过会关闭它们）；
+  - 交给 updater 生成替换进程；目标目录不可写时自动走 UAC 提权；
+  - 替换进程被系统接受后自己退出，剩下的交给它做完。
+*/
+async function applyUpdate() {
+  // 冒烟测试绝不允许真的替换文件：万一在 Windows 上跑，会覆盖掉 electron.exe
+  if (process.env.WT_SMOKE) return { ok: false, error: '冒烟测试环境不执行真实替换', smoke: true };
+  if (!canSelfUpdate()) return { ok: false, error: DEV_MSG };
+  if (!UPD.file || !fs.existsSync(UPD.file)) return { ok: false, error: '新版本还没下载好，先点「下载并安装」' };
+  let others = [];
+  try { others = await updater.listOtherInstances(EXE.file); } catch (e) { others = []; }
+  const r = await updater.applyUpdate({
+    targetExe: EXE.file,
+    newFile: UPD.file,
+    size: UPD.fileSize,
+    logDir: LOG_DIR,
+    waitPid: process.pid,
+    names: updater.instanceNames(EXE.file),
+  });
+  if (r.ok) {
+    UPD.applied = true;
+    setTimeout(() => { try { app.exit(0); } catch (e) { } }, 600);
+  }
+  return {
+    ok: r.ok,
+    elevated: r.elevated,
+    logFile: r.logFile,
+    error: r.error,
+    closedPids: others.map((o) => o.pid),
+  };
 }
 
 /* ---------- 自动化冒烟测试：只在设置了 WT_SMOKE 时生效，正式使用不加载 ---------- */
@@ -277,6 +579,29 @@ if (process.env.WT_SMOKE) {
       if (url.indexOf('app://local/') !== 0) return;
       let tests = [];
       try { tests = JSON.parse(process.env.WT_TESTS || '{}').steps || []; } catch (e) { tests = []; }
+
+      // 截图模式：只给开发期看界面用（WT_SHOT=/path.png，WT_SHOT_JS 是截图前要执行的脚本）
+      if (process.env.WT_SHOT) {
+        try {
+          for (let k = 0; k < 80; k++) {
+            const ready = await wc.executeJavaScript("!!document.querySelector('#welcome') || !!document.querySelector('.nav a[data-page]')", true);
+            if (ready) break;
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          if (process.env.WT_SHOT_JS) {
+            try { await wc.executeJavaScript(process.env.WT_SHOT_JS, true); } catch (e) { console.log('SHOT_JS_ERR ' + e.message); }
+          }
+          await new Promise((r) => setTimeout(r, parseInt(process.env.WT_SHOT_WAIT || '1500', 10)));
+          const img = await wc.capturePage();
+          fs.writeFileSync(process.env.WT_SHOT, img.toPNG());
+          console.log('SHOT_SAVED ' + process.env.WT_SHOT);
+        } catch (e) {
+          console.log('SHOT_FAILED ' + (e && e.message));
+        }
+        setTimeout(() => { app.exit(0); }, 300);
+        return;
+      }
+
       if (!tests.length) return;
       try {
         // 先等界面脚本（ES module）执行完：boot() 会把 UI 外壳或欢迎页挂上来
@@ -390,6 +715,23 @@ async function smokeRun(tests) {
         window.__WT.UI.go('settings', { sec: 'data' });
         await sleep(500);
         out.steps['settings-data'] = { hasOpenDir: !!q('[data-act="open-data-dir"]'), text: (q('#setBody') ? q('#setBody').innerText.slice(0, 260) : '') };
+      } else if (t.act === 'update-panel') {
+        window.__WT.UI.go('settings', { sec: 'about' });
+        await sleep(900);
+        out.steps['update-panel'] = { hasPanel: window.__WT.upd.hasPanel(), text: window.__WT.upd.boxText().slice(0, 300) };
+      } else if (t.act === 'update-check') {
+        var ub = q('[data-act="upd-check"]');
+        if (ub) ub.click(); else window.__WT.UI.act['upd-check']();
+        await sleep(2000);
+        out.steps['update-check'] = { text: window.__WT.upd.boxText(), st: window.__WT.upd.state() };
+      } else if (t.act === 'update-download') {
+        var db = q('[data-act="upd-download"]');
+        if (db) db.click(); else window.__WT.UI.act['upd-download']();
+        await sleep(3000);
+        out.steps['update-download'] = { text: window.__WT.upd.boxText(), st: window.__WT.upd.state() };
+      } else if (t.act === 'update-apply-blocked') {
+        var ar = await window.desktop.updates.apply();
+        out.steps['update-apply-blocked'] = { ok: ar.ok, error: ar.error };
       }
     } catch (e) {
       out.errors.push(t.act + ': ' + (e && e.message));
